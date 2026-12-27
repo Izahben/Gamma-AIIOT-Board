@@ -14,8 +14,8 @@ jobs:
   server:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci && npm test
         working-directory: cloud
@@ -23,7 +23,7 @@ jobs:
   firmware:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install platformio==6.1.18 && pio run
@@ -34,7 +34,7 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - name: Android tools
@@ -46,6 +46,8 @@ jobs:
         run: |
           [ -n "$ANDROID_KEYSTORE_BASE64" ] || { unset ANDROID_KEYSTORE_BASE64; echo "::warning::No signing key set: this APK cannot be updated in place later. See docs/SETUP.md."; }
           python3 scripts/build_android.py
+          unzip -l .build/android/Gamma.apk | grep -E 'assets/|classes.dex'
+          for f in index.html app.js usb.js app.css config.json vendor/esptool.js firmware/manifest.json firmware/gamma.bin; do unzip -l .build/android/Gamma.apk | grep -q "assets/$f" || { echo "::error::$f is missing from the APK"; exit 1; }; done
       - uses: actions/upload-artifact@v4
         with: { name: Gamma-apk, path: .build/android/Gamma.apk }
 
@@ -55,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with: { name: Gamma-apk }
       - name: Publish
