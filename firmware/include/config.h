@@ -4,7 +4,7 @@
 
 // ---- Cloud ----
 // Where the board connects. The app can change it over USB when it flashes the board.
-#define DEFAULT_HOST    "gamma.example.workers.dev"
+#define DEFAULT_HOST    "gamma.chukwukaizahben.workers.dev"
 
 // ---- Local Wi-Fi (setup, or when there is no internet) ----
 // Name: Gamma-XXXX. The password is random for each board and shown on its screen.

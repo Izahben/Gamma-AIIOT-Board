@@ -70,3 +70,14 @@ jobs:
           notes="Install **Gamma.apk** on Android 7 or newer, or use Gamma in the browser. The app contains the firmware and flashes the board over USB."
           gh release view "v$version" > /dev/null 2>&1 || gh release create "v$version" --title "Gamma $version" --notes "$notes" --target "$GITHUB_SHA"
           gh release upload "v$version" Gamma.apk "gamma-firmware-$version.bin" --clobber
+
+  live-check:
+    needs: server
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm ci && node tools/live-check.mjs
+        working-directory: cloud

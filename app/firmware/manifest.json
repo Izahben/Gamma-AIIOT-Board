@@ -24,8 +24,8 @@
     {
       "file": "gamma.bin",
       "offset": 65536,
-      "size": 1418080,
-      "sha256": "0f886a928571d64b65ebfb16d0aebec05d7af7252a1a82dd4f0ab5d42acea8c6"
+      "size": 1418096,
+      "sha256": "796baa9a2b26774c4a3b72dbcde6e50360f43df19961f31b613504e020c36bff"
     }
   ]
 }
