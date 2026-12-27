@@ -109,6 +109,19 @@ static void setupRoutes() {
     sendState(req);
   });
 
+  // move a servo: gpio, angle (0-180). Small reply: this is called many times while dragging.
+  server.on("/api/servo", HTTP_POST, [](AsyncWebServerRequest* req) {
+    int gpio, angle;
+    if (!intParam(req, "gpio", gpio) || !intParam(req, "angle", angle))
+      return sendError(req, 400, "Missing or invalid gpio/angle");
+    String err = devices.setAngle(gpio, angle);
+    if (err.length()) return sendError(req, 400, err);
+    JsonDocument doc;
+    doc["gpio"]  = gpio;
+    doc["angle"] = angle;
+    sendJson(req, 200, doc);
+  });
+
   server.onNotFound([](AsyncWebServerRequest* req) { req->send(404, "text/plain", "Not found"); });
 }
 

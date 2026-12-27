@@ -1,0 +1,20 @@
+{
+  // Gamma on Cloudflare: one Worker (API + app) and one Durable Object (live links + database).
+  "name": "gamma",
+  "main": "src/index.js",
+  "compatibility_date": "2026-07-15",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "directory": "../app", "binding": "ASSETS", "run_worker_first": ["/v1/*", "/healthz"] },
+  "ai": { "binding": "AI" },
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "GammaHub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GammaHub"] }],
+  "observability": { "enabled": true },
+  "vars": {
+    "SUPABASE_URL": "https://xyhsvplgkfnhevesjstv.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "PASTE_PUBLISHABLE_KEY_HERE",
+    // Workers AI models, tried in order. No API key needed.
+    "AI_MODELS": "@cf/google/gemma-4-26b-a4b-it,@cf/zai-org/glm-4.7-flash,@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+    // Optional secret AI_PROVIDERS adds outside providers (Groq, OpenRouter, Gemini…), tried first:
+    //   wrangler secret put AI_PROVIDERS   ->  [{"name":"groq","baseUrl":"https://api.groq.com/openai/v1","key":"…","model":"…"}]
+  }
+}

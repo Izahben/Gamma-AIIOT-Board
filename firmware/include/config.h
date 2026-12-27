@@ -18,6 +18,14 @@
 
 // ---- Devices ----
 #define MAX_DEVICES     24
+
+// ---- Servo (LEDC PWM, up to 8 at once on the ESP32-S3) ----
+#define MAX_SERVOS          8
+#define SERVO_FREQ_HZ       50
+#define SERVO_PWM_BITS      14
+#define SERVO_MIN_US        500    // pulse width at 0 degrees
+#define SERVO_MAX_US        2400   // pulse width at 180 degrees
+#define SERVO_DEFAULT_ANGLE 90     // where a servo starts after boot
 #define NAME_MAX_LEN    23
 #define LED_ACTIVE_LOW  0             // 1 if your LED is wired GPIO -> LED -> 3V3
 #define RELAY_ACTIVE_LOW 0            // 1 if your relay module switches ON when its IN pin is LOW
