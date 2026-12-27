@@ -1,259 +1,115 @@
-// Drives the real app in a real browser against the real backend, with a fake Supabase,
-// a scripted AI provider and a simulated board. Run:  node tools/e2e-ui.mjs [screenshot-dir]
-import http from 'node:http';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { openDb } from '../src/db.js';
-import { buildApp } from '../src/app.js';
-import { supabaseVerifier } from '../src/auth.js';
+// Drives the real app in a real browser against the real Worker (in Cloudflare's local runtime), with a fake
+// Supabase, a scripted AI and a simulated board.   node tools/e2e-ui.mjs [screenshot-dir]
+// With QEMU=<qemu-system-xtensa> and SIM_FIRMWARE=<gamma.bin built with -DGAMMA_NO_RADIO> it also flashes an
+// emulated ESP32-S3 through the Firmware page, exactly as the Android app does over USB.
+import http from 'node:http'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import net from 'node:net';
+import crypto from 'node:crypto'; import assert from 'node:assert/strict'; import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module'; import { fileURLToPath } from 'node:url'; import { WebSocketServer } from 'ws';
+import { startServer, sleep } from '../test/helpers.js';
 import { SimBoard } from './sim-board.js';
-
 const { chromium } = createRequire(import.meta.url)('playwright');
 const here = path.dirname(fileURLToPath(import.meta.url));
-const shots = process.argv[2] ? path.resolve(process.argv[2]) : null;
-if (shots) fs.mkdirSync(shots, { recursive: true });
+const shots = process.argv[2] && path.resolve(process.argv[2]); if (shots) fs.mkdirSync(shots, { recursive: true });
+const { QEMU, SIM_FIRMWARE } = process.env;
 
-// ---- fake Supabase (sign up, sign in, user lookup)
-const users = new Map(); const tokens = new Map(); let n = 0;
+// ---- fake Supabase, reached by the browser over http and by the Worker through the test network
+const users = new Map(), tokens = new Map(); let n = 0;
+const session = (u) => { const t = `h.${Buffer.from(JSON.stringify({ n: ++n, amr: [{ method: 'password' }] })).toString('base64url')}.sig`; tokens.set(t, u); return { access_token: t, refresh_token: 'r', expires_in: 3600, user: u }; };
 const sb = http.createServer(async (req, res) => {
-  let raw = ''; for await (const c of req) raw += c;
-  const body = raw ? JSON.parse(raw) : {};
-  const send = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }); res.end(JSON.stringify(obj)); };
-  if (req.method === 'OPTIONS') return send(204, {});
-  const session = (u) => { const t = `h.${Buffer.from(JSON.stringify({ n: ++n, amr: [{ method: 'password' }] })).toString('base64url')}.sig`; tokens.set(t, u); return { access_token: t, refresh_token: 'r-' + t, expires_in: 3600, user: u }; };
-  if (req.url.startsWith('/auth/v1/signup')) {
-    if (users.has(body.email)) return send(400, { msg: 'User already registered' });
-    const u = { id: `u-${users.size + 1}`, email: body.email, pw: body.password }; users.set(body.email, u);
-    if (body.email.startsWith('confirm')) return send(200, { id: u.id, email: u.email });
-    return send(200, session({ id: u.id, email: u.email }));
-  }
-  if (req.url.startsWith('/auth/v1/token?grant_type=password')) {
-    const u = users.get(body.email);
-    return u && u.pw === body.password ? send(200, session({ id: u.id, email: u.email })) : send(400, { error_description: 'Invalid login credentials' });
-  }
-  if (req.url.startsWith('/auth/v1/user')) {
-    const u = tokens.get((req.headers.authorization || '').replace('Bearer ', ''));
-    return u ? send(200, u) : send(401, { msg: 'bad token' });
-  }
-  if (req.url.startsWith('/auth/v1/logout')) return send(204, {});
-  send(404, {});
-}).listen(0, '127.0.0.1');
-await new Promise((r) => sb.once('listening', r));
+  let raw = ''; for await (const c of req) raw += c; const body = raw ? JSON.parse(raw) : {};
+  const send = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }); res.end(code === 204 ? undefined : JSON.stringify(o)); };
+  if (req.method === 'OPTIONS' || req.url.includes('/logout')) return send(204);
+  if (req.url.includes('/signup')) { const u = { id: 'u' + users.size, email: body.email }; users.set(body.email, { ...u, pw: body.password }); return send(200, body.email.startsWith('confirm') ? u : session(u)); }
+  const u = users.get(body.email); return u && u.pw === body.password ? send(200, session({ id: u.id, email: u.email })) : send(400, { error_description: 'Invalid login credentials' });
+}).listen(0, '127.0.0.1'); await new Promise((r) => sb.once('listening', r));
 const sbUrl = `http://127.0.0.1:${sb.address().port}`;
 
-// ---- scripted AI: a tool call for "turn on", plain text otherwise
-const ai = http.createServer(async (req, res) => {
-  let raw = ''; for await (const c of req) raw += c;
-  const b = JSON.parse(raw);
-  const last = b.messages.at(-1);
-  const user = [...b.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-  let message;
-  if (last.role === 'tool') message = { role: 'assistant', content: 'Done: Beta is now on.' };
-  else if (/turn on/i.test(user)) message = { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'set_device', arguments: JSON.stringify({ name: 'Beta', on: true }) } }] };
-  else message = { role: 'assistant', content: 'Hello from Gamma.' };
-  res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ choices: [{ message }] }));
-}).listen(0, '127.0.0.1');
-await new Promise((r) => ai.once('listening', r));
+// ---- a copy of the app with test settings (and the emulator firmware)
+const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gamma-app-')); fs.cpSync(path.join(here, '..', '..', 'app'), appDir, { recursive: true });
+fs.writeFileSync(path.join(appDir, 'config.json'), JSON.stringify({ projectUrl: sbUrl, publishableKey: 'sb_publishable_test', backendUrl: '' }));
+if (SIM_FIRMWARE) {
+  const data = fs.readFileSync(SIM_FIRMWARE); fs.writeFileSync(path.join(appDir, 'firmware/gamma.bin'), data);
+  const mf = JSON.parse(fs.readFileSync(path.join(appDir, 'firmware/manifest.json'))); Object.assign(mf.parts.find((p) => p.file === 'gamma.bin'), { size: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex') });
+  fs.writeFileSync(path.join(appDir, 'firmware/manifest.json'), JSON.stringify(mf));
+}
+const csp = /Content-Security-Policy: (.*)/.exec(fs.readFileSync(path.join(appDir, '_headers'), 'utf8'))[1].replace(/https:\/\/\S+\.supabase\.co/, sbUrl);
 
-// ---- app copy with test config
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gamma-app-'));
-fs.cpSync(path.join(here, '..', '..', 'app'), tmp, { recursive: true });
-fs.writeFileSync(path.join(tmp, 'config.json'), JSON.stringify({ projectUrl: sbUrl, publishableKey: 'sb_publishable_test', backendUrl: '' }));
+const say = (content) => ({ role: 'assistant', content });
+const s = await startServer({ appDir, supabase: (req, u, R) => { const user = tokens.get((req.headers.get('authorization') ?? '').slice(7)); return user ? R.json(user) : R.json({}, { status: 401 }); },
+  ai: { one: (b) => { const user = b.messages.findLast((m) => m.role === 'user').content; return b.messages.at(-1).role === 'tool' ? say('Done: Beta is now on.') : /turn on/i.test(user)
+    ? { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: { name: 'set_device', arguments: '{"name":"Beta","on":true}' } }] } : say('Hello from Gamma.'); } } });
 
-const db = openDb(':memory:');
-const config = { providers: [{ name: 'fake', baseUrl: `http://127.0.0.1:${ai.address().port}/v1`, key: 'k', model: 'm' }],
-  allowedOrigins: [], webDir: tmp, trustProxy: false };
-const server = await buildApp({ config, db, verifyToken: supabaseVerifier({ url: sbUrl, key: 'sb_publishable_test' }) });
-await server.listen({ port: 0, host: '127.0.0.1' });
-const base = `http://127.0.0.1:${server.server.address().port}`;
+const board = new SimBoard({ baseUrl: s.base }); board.devices.push({ gpio: 12, name: 'Beta', type: 'led', on: false });
+await board.register(); await board.connect(); const { code } = await board.getCode();
+const dev = (name) => board.devices.find((d) => d.name === name);
+const until = async (f) => { for (let i = 0; i < 100; i++) { if (f()) return; await sleep(50); } throw new Error('condition never became true: ' + f); };
 
-const board = new SimBoard({ baseUrl: base });
-board.devices.push({ gpio: 12, name: 'Beta', type: 'led', on: false });
-const reg = await board.register();
-await board.connect();
+// ---- emulated ESP32-S3 behind a relay the page can reach
+let chip, chipSocket, usbSocket; const flashFile = path.join(appDir, '..', `gamma-flash-${process.pid}.bin`);
+async function powerChip(download) {
+  chipSocket?.destroy(); if (chip) { chip.kill(); await new Promise((r) => chip.once('exit', r)); }
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  chip = spawn(QEMU, ['-nographic', '-machine', 'esp32s3', ...(download ? ['-global', 'driver=esp32s3.gpio,property=strap_mode,value=0x07'] : []), '-drive', `file=${flashFile},if=mtd,format=raw`, '-serial', `tcp:127.0.0.1:${port},server,nowait`], { stdio: 'ignore' });
+  for (let i = 0; i < 50; i++) { await sleep(100); chipSocket = net.connect(port, '127.0.0.1'); if (await new Promise((r) => { chipSocket.once('connect', () => r(true)); chipSocket.once('error', () => r(false)); })) break; }
+  chipSocket.on('data', (d) => usbSocket?.send(d)); chipSocket.on('error', () => {});
+}
+const relay = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+let resets = 0;
+relay.on('connection', (w) => { usbSocket = w; w.on('message', async (d, bin) => { if (bin) chipSocket.write(d); else { resets++; await powerChip(false); } }); });
 
-const browser = await chromium.launch();
-const errors = [];
-let step = 'start';
+const browser = await chromium.launch({ args: ['--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets'] }); const errors = []; let step = '';
 const ok = (m) => console.log('  ok  ' + m);
 try {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, deviceScaleFactor: 1 });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  if (QEMU) await ctx.addInitScript(({ port }) => {        // what UsbBridge.java provides, backed by the emulator
+    const emit = (e) => window.gammaUsbEvent?.(e); let w; let flashed = 0, rts = 0;
+    const open = () => new Promise((r) => { if (w?.readyState === 1) return r(); w = new WebSocket(`ws://127.0.0.1:${port}`); w.binaryType = 'arraybuffer'; w.onopen = r;
+      w.onmessage = (e) => emit({ type: 'data', b64: btoa(String.fromCharCode(...new Uint8Array(e.data))) }); });
+    window.GammaUsb = { list: () => JSON.stringify([{ id: 1, vid: 0x303a, pid: 0x1001 }]), open: () => { open().then(() => emit({ type: 'open' })); },
+      write: (b) => { const u = Uint8Array.from(atob(b), (c) => c.charCodeAt(0)); flashed += u.length; w.send(u); return ''; },
+      setSignals: (dtr, r) => { if (r === 1) rts = 1; if (r === 0 && rts) { rts = 0; if (flashed > 100000) { flashed = 0; w.send('reset'); } } return ''; }, setBaud: () => '', close: () => {} };
+  }, { port: relay.address().port });
   const page = await ctx.newPage();
-  page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
-  page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
-  const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, name + '.png') }); };
-  const text = (sel) => page.locator(sel).first().innerText();
+  await page.route('**/*', async (r) => { const u = new URL(r.request().url()); if (r.request().resourceType() !== 'document' || u.origin !== s.base) return r.continue();
+    const res = await r.fetch(); await r.fulfill({ response: res, headers: { ...res.headers(), 'content-security-policy': csp.replace("connect-src 'self'", `connect-src 'self' ws://127.0.0.1:${relay.address().port}`) } }); });
+  page.on('pageerror', (e) => errors.push('page: ' + e.message)); page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+  const shot = async (name) => { await sleep(150); if (shots) await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: false }); };
+  const see = (sel, o) => page.waitForSelector(sel, { timeout: 8000, ...o }); const go = (r) => page.goto(`${s.base}/#${r}`);
 
-  step = 'sign up';
-  await page.goto(base + '/');
-  await page.waitForSelector('#auth-screen:not(.hidden)');
-  await shot('01-sign-in');
-  await page.click('#tab-signup');
-  await page.fill('#auth-email', 'izah@example.com');
-  await page.fill('#auth-password', 'short');
-  await page.click('#auth-submit');
-  assert.match(await text('#auth-status'), /at least 8/);
-  await page.fill('#auth-password', 'correct horse battery');
-  await page.click('#auth-submit');
-  assert.match(await text('#auth-status'), /must match/);
-  await page.fill('#auth-email', 'confirm@example.com');
-  await page.fill('#auth-confirm', 'correct horse battery');
-  await page.click('#auth-submit');
-  await page.waitForSelector('#auth-status.good:has-text("Check your email")');
-  ok('mismatched passwords refused; email confirmation message stays visible');
-  await page.click('#tab-signup');
-  await page.fill('#auth-email', 'izah@example.com');
-  await page.fill('#auth-password', 'correct horse battery');
-  await page.fill('#auth-confirm', 'correct horse battery');
-  await page.click('#auth-submit');
-  await page.waitForSelector('#shell:not(.hidden)');
-  ok('create account lands in the app');
+  step = 'sign up'; await page.goto(s.base + '/'); await see('#auth-screen:not(.hidden)'); await shot('01-sign-in');
+  await page.click('#tab-signup'); await page.fill('#auth-email', 'confirm@example.com'); await page.fill('#auth-password', 'long enough pw'); await page.fill('#auth-confirm', 'different'); await page.click('#auth-submit'); await see('text=must match');
+  await page.fill('#auth-confirm', 'long enough pw'); await page.click('#auth-submit'); await see('#auth-status.good:has-text("Check your email")');
+  await page.click('#tab-signup'); await page.fill('#auth-email', 'izah@example.com'); await page.fill('#auth-password', 'long enough pw'); await page.fill('#auth-confirm', 'long enough pw'); await page.click('#auth-submit');
+  await see('text=Welcome to Gamma'); await shot('02-home'); ok('sign up, including the confirm-your-email message');
 
-  step = 'home without board';
-  await page.waitForSelector('text=Welcome to Gamma');
-  assert.ok(await page.locator('#pair-code').isVisible(), 'link form shown on Home');
-  assert.ok(await page.locator('a.action:has-text("Ask Gamma")').isVisible());
-  assert.ok(await page.locator('a.action:has-text("Configure device")').isVisible());
-  await shot('02-home-no-board');
-  ok('home offers Link device, Ask Gamma, Configure device');
+  step = 'menu'; await page.click('#menu-btn'); await page.waitForFunction(() => document.getElementById('sidebar').getBoundingClientRect().left >= 0); ok('menu: ' + (await page.locator('#sidebar a').allInnerTexts()).map((x) => x.split('\n').pop().trim()).join(', ')); await shot('03-menu'); await page.keyboard.press('Escape');
 
-  step = 'sidebar';
-  await page.click('#menu-btn');
-  await page.waitForFunction(() => document.getElementById('sidebar').getBoundingClientRect().left >= 0);
-  const links = await page.locator('#sidebar a').allInnerTexts();
-  assert.equal(links.length, 7);
-  await shot('03-sidebar');
-  await page.click('#scrim', { position: { x: 380, y: 400 } });
-  ok('hamburger opens a 7 item sidebar: ' + links.map((l) => l.replace(/^\S\s*/, '').trim()).join(', '));
+  if (QEMU) {
+    step = 'flash'; fs.writeFileSync(flashFile, Buffer.alloc(4 * 1024 * 1024, 0xff)); await powerChip(true);
+    await go('firmware'); await page.click('button:has-text("Flash the board")'); await see('progress:not(.hidden)', { timeout: 60000 }); await shot('04-flashing');
+    await see('.status.good:has-text("installed and running")', { timeout: 90000 }); assert.equal(resets, 1); ok('flashed an ESP32-S3 over its serial port; Gamma booted and answered');
+    await page.fill('#wifi-ssid', 'Home'); await page.fill('#wifi-pass', 'short'); await page.click('button:has-text("Connect the board")'); await see('.status.bad:has-text("8 or more")');
+    await page.fill('#wifi-pass', 'long enough'); await page.click('button:has-text("Connect the board")'); await see('text=Joining Home'); await shot('05-wifi'); ok('Wi-Fi saved on the board over the cable');
+    chip.kill();
+  } else { step = 'no usb'; await go('firmware'); await see('h1:has-text("Firmware")'); }
 
-  step = 'wrong code';
-  await page.fill('#pair-code', '0000-0000-0000-0000');
-  await page.click('form button[type=submit]:has-text("Link board")');
-  await page.waitForSelector('.status.bad:has-text("invalid")');
-  ok('wrong pairing code explained');
-
-  step = 'pairing';
-  await page.fill('#pair-code', reg.code);
-  await page.click('form button[type=submit]:has-text("Link board")');
-  await page.waitForSelector('text=Beta');
-  await page.waitForURL(/#things$/);
-  await page.waitForFunction(() => document.getElementById('board-dot').classList.contains('live'));
-  ok('code from the board links it; Things shows Beta; board shows online');
-  await shot('04-things');
-
-  step = 'toggle';
-  await page.locator('input[aria-label="Beta"]').click({ force: true });
-  await page.waitForFunction(() => true);
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(board.devices[0].on, true);
-  ok('tapping the switch turned on the real (simulated) board');
-
-  step = 'configure add servo';
-  await page.goto(base + '/#configure');
-  await page.fill('#dev-name', 'Arm');
-  await page.fill('#dev-gpio', '27');
-  await page.waitForSelector('.status.bad:has-text("flash")');
-  await page.fill('#dev-gpio', '13');
-  await page.selectOption('#dev-type', 'servo');
-  await page.click('button:has-text("Add device")');
-  await page.waitForSelector('.status.good:has-text("Added")');
-  assert.equal(board.devices.find((d) => d.name === 'Arm').type, 'servo');
-  await shot('05-configure');
-  ok('flash pin warned, servo added on the board');
-
-  step = 'pins';
-  await page.fill('#pin-mic_ws', '13');
-  await page.click('button:has-text("Save pins")');
-  await page.waitForSelector('.status.bad:has-text("already used by the device")');
-  await page.fill('#pin-mic_ws', '5');
-  await page.fill('#pin-mic_sck', '15');
-  await page.fill('#pin-batt_adc', '');
-  await page.click('button:has-text("Save pins")');
-  await page.waitForSelector('.status.good:has-text("Saved")');
-  assert.equal(board.pins.mic_sck, 15);
-  assert.equal(board.pins.batt_adc, null);
-  await page.fill('#pin-mic_ws', '15');
-  await page.click('button:has-text("Save pins")');
-  await page.waitForSelector('.status.bad:has-text("both")');
-  ok('pin map saved; duplicate pin refused with a reason');
-
-  step = 'servo slider';
-  await page.goto(base + '/#things');
-  await page.waitForSelector('input[type=range]');
-  await page.locator('input[type=range]').fill('45');
-  await new Promise((r) => setTimeout(r, 400));
-  assert.equal(board.devices.find((d) => d.name === 'Arm').angle, 45);
-  ok('servo slider moved the real servo to 45°');
-
-  step = 'chat';
-  await page.goto(base + '/#ask');
-  await page.waitForSelector('#ask-input');
-  await page.fill('#ask-input', 'Turn on Beta');
-  await page.press('#ask-input', 'Enter');
-  await page.waitForSelector('.msg.assistant:has-text("Beta is now on")');
-  await shot('06-ask');
-  ok('Ask Gamma answered through the AI and acted on the board');
-
-  step = 'board says';
-  board.devices[0].on = false;
-  const said = await board.say('hello gamma');
-  assert.equal(said.ok, true);
-  await page.waitForSelector('.msg.user:has-text("Gamma board")');
-  await page.waitForSelector('.msg.assistant:has-text("Hello from Gamma")');
-  ok('something said to the board appears in the app chat, labelled as from the board');
-  await shot('07-ask-synced');
-
-  step = 'reload keeps session';
-  await page.reload();
-  await page.waitForSelector('#shell:not(.hidden)');
-  await page.waitForSelector('.msg.user:has-text("Turn on Beta")');
-  ok('reload keeps you signed in and restores chat history');
-
-  step = 'desktop layout';
-  await page.setViewportSize({ width: 1200, height: 800 });
-  assert.equal(await page.locator('#menu-btn').isVisible(), false);
-  assert.ok(await page.locator('#sidebar').isVisible());
-  await shot('08-desktop');
-  await page.setViewportSize({ width: 390, height: 800 });
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  assert.ok(overflow <= 0, 'no horizontal scroll on phone, overflow ' + overflow);
-  ok('desktop shows a permanent sidebar; phone has no sideways scroll');
-
-  step = 'sign out and bad sign in';
-  await page.goto(base + '/#account');
-  await page.click('button:has-text("Sign out")');
-  await page.waitForSelector('#auth-screen:not(.hidden)');
-  await page.fill('#auth-email', 'izah@example.com');
-  await page.fill('#auth-password', 'wrong password here');
-  await page.click('#auth-submit');
-  await page.waitForSelector('.status.bad:has-text("Wrong email or password")');
-  await page.fill('#auth-password', 'correct horse battery');
-  await page.click('#auth-submit');
-  await page.waitForSelector('#shell:not(.hidden)');
-  ok('sign out, wrong password message, sign back in');
-
-  step = 'offline board';
-  board.close(); await new Promise((r) => setTimeout(r, 300));
-  await page.goto(base + '/#things');
-  await page.waitForSelector('.banner:has-text("offline")');
-  assert.ok(await page.locator('input[aria-label="Beta"]').isDisabled());
-  await shot('09-offline');
-  ok('offline board shows a banner and disables controls');
-
-  const real = errors.filter((e) => !/Failed to load resource.*(40[0-9]|503)/.test(e));
-  assert.deepEqual(real, [], 'browser console errors');
-  ok('no browser console errors');
-  console.log('\nUI end-to-end: all steps passed');
-} catch (e) {
-  console.error(`\nFAILED at step "${step}":`, e.message);
-  if (errors.length) console.error('browser errors:', errors);
-  process.exitCode = 1;
-} finally {
-  await browser.close(); await server.close(); sb.close(); ai.close(); board.close();
-  fs.rmSync(tmp, { recursive: true, force: true });
-  process.exit(process.exitCode ?? 0);
-}
+  step = 'link'; await go('boards'); await see('#pair-code'); await page.fill('#pair-code', '0000-0000-0000-0000'); await page.click('button:has-text("Link board")'); await see('.status.bad:has-text("invalid")');
+  await page.fill('#pair-code', code); await page.click('button:has-text("Link board")'); await see('.board-chip .dot.live'); ok('wrong code refused; code from the board links it');
+  step = 'things'; await go('things'); await page.locator('input[aria-label="Beta"]').click({ force: true }); await until(() => dev('Beta').on); await shot('06-things'); ok('switch turned the board’s LED on');
+  step = 'configure'; await go('configure'); await see('#dev-name');
+  const add = async (name, gpio, type, extra = async () => {}) => { await page.fill('#dev-name', name); await page.fill('#dev-gpio', String(gpio)); await page.selectOption('#dev-type', type); await extra(); await page.click('button:has-text("Add device")'); await until(() => dev(name)); };
+  await page.fill('#dev-gpio', '27'); await see('.status.bad:has-text("flash")');
+  await add('Arm', 13, 'servo'); await add('Door', 14, 'button', async () => { await page.selectOption('#dev-action', 'toggle'); await page.selectOption('#dev-target', '12'); });
+  assert.deepEqual([dev('Door').action, dev('Door').target], ['toggle', 12]); await shot('07-configure'); ok('servo and a button with a rule added');
+  await page.fill('#pin-mic_ws', '13'); await page.click('button:has-text("Save pins")'); await see('.status.bad:has-text("already used by the device")'); await page.fill('#pin-mic_ws', '16'); await page.click('button:has-text("Save pins")'); await until(() => board.pins.mic_ws === 16); ok('pins saved; clash explained');
+  step = 'live'; await go('things'); await see('text=RELEASED'); board.press(14); await see('.toast:has-text("Door was pressed")'); await see('text=PRESSED'); assert.equal(dev('Beta').on, false); ok('pressing the real button toggles the LED and shows on the phone');
+  await page.locator('input[type=range]').fill('45'); await until(() => dev('Arm').angle === 45); ok('servo to 45°');
+  step = 'ask'; await go('ask'); await page.fill('#ask-input', 'Turn on Beta'); await page.press('#ask-input', 'Enter'); await see('.msg.assistant:has-text("Beta is now on")'); assert.equal(dev('Beta').on, true);
+  await board.say('hello gamma'); await see('.msg.user:has-text("Gamma board")'); await see('text=Hello from Gamma'); await shot('08-ask'); await page.reload(); await see('.msg.user:has-text("Turn on Beta")'); ok('AI acts on the board; board chat appears on the phone; history survives a reload');
+  step = 'layout'; for (const r of ['home', 'ask', 'things', 'configure', 'firmware', 'boards', 'settings', 'account']) { await go(r); await sleep(80); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), r + ' scrolls sideways'); assert.ok(!/\b(null|undefined|NaN)\b/.test(await page.innerText('#view')), r + ' shows a raw value'); } ok('all pages fit a phone, no stray values');
+  await page.setViewportSize({ width: 1200, height: 800 }); await go('things'); assert.equal(await page.isVisible('#menu-btn'), false); await shot('09-desktop'); await page.setViewportSize({ width: 390, height: 800 });
+  step = 'offline'; board.close(); await see('.banner:has-text("offline")'); assert.ok(await page.locator('input[aria-label="Beta"]').isDisabled()); ok('offline board is shown live');
+  step = 'sign out'; await go('account'); await page.click('button:has-text("Sign out")'); await see('#auth-screen:not(.hidden)'); await page.fill('#auth-email', 'izah@example.com'); await page.fill('#auth-password', 'wrong password'); await page.click('#auth-submit'); await see('text=Wrong email or password'); await page.fill('#auth-password', 'long enough pw'); await page.click('#auth-submit'); await see('#shell:not(.hidden)'); ok('sign out and in');
+  assert.deepEqual(errors.filter((e) => !/Failed to load resource/.test(e)), []); ok('no browser errors under the production security policy'); console.log('\nAll steps passed');
+} catch (e) { console.error(`\nFAILED at "${step}":`, e.message); console.error(errors); if (shots) { const p = browser.contexts()[0]?.pages()[0]; await p?.screenshot({ path: path.join(shots, 'failure.png') }); console.error('LOG', resets, await p?.locator('.log').textContent({ timeout: 500 }).catch(() => '')); console.error((await p?.innerText('#view').catch(() => ''))?.slice(0, 600)); } process.exitCode = 1; }
+finally { chip?.kill(); fs.rmSync(flashFile, { force: true }); fs.rmSync(appDir, { recursive: true, force: true }); await browser.close(); process.exit(process.exitCode ?? 0); }

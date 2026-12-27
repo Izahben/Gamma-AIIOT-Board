@@ -1,0 +1,7 @@
+{
+  "name": "gamma-app-tools",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "esbuild esptool-entry.js --bundle --format=iife --global-name=EsptoolJs --minify --legal-comments=eof --target=chrome90 --outfile=../app/vendor/esptool.js" },
+  "devDependencies": { "esbuild": "^0.25.0", "esptool-js": "0.7.1" }
+}

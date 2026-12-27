@@ -49,6 +49,7 @@ public final class MainActivity extends Activity {
     private volatile Network boardNetwork;
     private ConnectivityManager connectivity;
     private WebView webView;
+    private UsbBridge usbBridge;
 
     private final ConnectivityManager.NetworkCallback wifiMonitor = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -86,6 +87,10 @@ public final class MainActivity extends Activity {
         webView.setWebViewClient(new DashboardClient());
         webView.setWebChromeClient(new WebChromeClient());
         webView.addJavascriptInterface(new BoardBridge(), "GammaBoard");
+        usbBridge = new UsbBridge(this, event -> runOnUiThread(() -> {
+            if (webView != null) webView.evaluateJavascript("window.gammaUsbEvent&&window.gammaUsbEvent(" + event + ")", null);
+        }));
+        webView.addJavascriptInterface(usbBridge, "GammaUsb");
         setContentView(webView);
 
         contentPolicy = buildPolicy(connectSources());
@@ -113,10 +118,12 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         connectivity.unregisterNetworkCallback(wifiMonitor);
         boardRequests.shutdownNow();
+        usbBridge.destroy();
         WebView view = webView;
         webView = null;
         if (view != null) {
             view.removeJavascriptInterface("GammaBoard");
+            view.removeJavascriptInterface("GammaUsb");
             setContentView(new android.widget.FrameLayout(this));
             view.destroy();
         }
@@ -177,7 +184,12 @@ public final class MainActivity extends Activity {
     private final class DashboardClient extends WebViewClient {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return !dashboardOrigin(request.getUrl());
+            Uri target = request.getUrl();
+            if (dashboardOrigin(target)) return false;
+            if ("https".equals(target.getScheme()) && request.hasGesture()) {   // outside links open in the browser
+                try { startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, target)); } catch (RuntimeException noBrowser) { /* nothing to open it */ }
+            }
+            return true;
         }
 
         @Override
@@ -191,12 +203,16 @@ public final class MainActivity extends Activity {
             String mime;
             if ("/index.html".equals(path)) {
                 mime = "text/html";
-            } else if ("/app.js".equals(path)) {
+            } else if (path.matches("/(app|usb|vendor/esptool)\\.js")) {
                 mime = "application/javascript";
             } else if ("/app.css".equals(path)) {
                 mime = "text/css";
             } else if ("/config.json".equals(path)) {
                 mime = "application/json";
+            } else if ("/firmware/manifest.json".equals(path)) {
+                mime = "application/json";
+            } else if (path.matches("/firmware/[a-z0-9_]+\\.bin")) {
+                mime = "application/octet-stream";
             } else if (path.matches("/fonts/[a-z0-9-]+\\.woff2")) {
                 mime = "font/woff2";
             } else {
@@ -204,7 +220,7 @@ public final class MainActivity extends Activity {
             }
             try {
                 InputStream asset = getAssets().open(path.substring(1));
-                return new WebResourceResponse(mime, "font/woff2".equals(mime) ? null : "UTF-8",
+                return new WebResourceResponse(mime, mime.startsWith("font/") || mime.endsWith("octet-stream") ? null : "UTF-8",
                         200, "OK", Collections.singletonMap("Content-Security-Policy", contentPolicy), asset);
             } catch (IOException missing) {
                 return missingAsset();

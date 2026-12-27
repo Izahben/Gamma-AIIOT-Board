@@ -1,0 +1,67 @@
+# Builds the Android app and checks the firmware and server on every push.
+# On main, once app/config.json holds the live settings, it also publishes the APK as a release.
+name: Build
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: build-${{ github.ref }}, cancel-in-progress: true }
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && npm test
+        working-directory: cloud
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install platformio==6.1.18 && pio run
+        working-directory: firmware
+      - uses: actions/upload-artifact@v4
+        with: { name: firmware, path: app/firmware }
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Android tools
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+      - name: Build the APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          [ -n "$ANDROID_KEYSTORE_BASE64" ] || { unset ANDROID_KEYSTORE_BASE64; echo "::warning::No signing key set: this APK cannot be updated in place later. See docs/SETUP.md."; }
+          python3 scripts/build_android.py
+      - uses: actions/upload-artifact@v4
+        with: { name: Gamma-apk, path: .build/android/Gamma.apk }
+
+  release:
+    needs: [server, firmware, android]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: Gamma-apk }
+      - name: Publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          if grep -q PASTE_ app/config.json || ! grep -q '"backendUrl": "https://' app/config.json; then echo "::notice::app/config.json is not live yet, not publishing"; exit 0; fi
+          version=$(sed -n 's/.*versionName="\([^"]*\)".*/\1/p' android/AndroidManifest.xml)
+          cp app/firmware/gamma.bin "gamma-firmware-$version.bin"
+          notes="Install **Gamma.apk** on Android 7 or newer, or use Gamma in the browser. The app contains the firmware and flashes the board over USB."
+          gh release view "v$version" > /dev/null 2>&1 || gh release create "v$version" --title "Gamma $version" --notes "$notes" --target "$GITHUB_SHA"
+          gh release upload "v$version" Gamma.apk "gamma-firmware-$version.bin" --clobber

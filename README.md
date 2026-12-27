@@ -5,7 +5,7 @@ Gamma AI + IoT is a custom embedded system I designed and built from scratch to 
 <img width="600" alt="GAMMA AI" src="https://github.com/user-attachments/assets/4e927772-7d85-4c07-9fe2-76124bc2326c" />
 
 ## What is Gamma?
-Gamma is an AI-powered IoT platform designed to let users interact with connected devices through voice, text, and a web dashboard. Its current prototype supports GPIO configuration and LED control through a locally hosted interface.
+Gamma is an AI-powered IoT platform designed to let users interact with connected devices through voice, text, and a web dashboard.
 
 <img src="https://github.com/user-attachments/assets/39d08154-0a0b-4c88-b4ec-112006c5e951" alt="Gamma PCB, 3D render" width="700">
 
@@ -22,33 +22,39 @@ Gamma is an AI-powered IoT platform designed to let users interact with connecte
 
 ## Status
 
-Early stage, built step by step.
-
-- [x] Wi-Fi access point and web dashboard served from the board
-- [x] Pick any usable GPIO, name it, assign it as an LED or relay, and toggle it
-- [x] Devices are saved on the board and survive power loss
-- [x] Dashboard works on phone, tablet and desktop
-- [x] Servo, push button and switch
-- [ ] Remote access from anywhere (cloud link)
-- [ ] AI chat that controls devices by name
+- [x] Sign in and control your board from anywhere (website and Android app)
+- [x] Flash the firmware from the app over USB, then link the board with the code on its screen
+- [x] LEDs, relays, servos, push buttons and switches with rules
+- [x] AI chat that controls devices by name, reads the battery and checks the weather
+- [x] One chat history for the phone and the board
+- [x] Local control page on the board's own Wi-Fi when there is no internet
+- [ ] Talking to the board with its microphone and speaker
 - [ ] I2C sensors, such as temperature
-- [ ] Voice with the on-board microphone and OLED face
 
-## Quick start
+## Get started
 
-1. Install [PlatformIO](https://platformio.org/) in VS Code.
-2. Copy `include/secrets.example.h` to `include/secrets.h` and set your own Wi-Fi password.
-3. Connect the board and upload: `pio run -t upload`
-4. Join the **Gamma** Wi-Fi network and open `http://192.168.4.1`.
+1. Install the app: **[Gamma.apk](https://github.com/Izahben/Gamma-AIIOT-Board/releases/latest/download/Gamma.apk)** (Android 7 or newer), or open the website in Chrome or Edge.
+2. Create an account and open **Firmware**. Connect the board with a USB cable and tap **Flash the board**.
+3. Enter your Wi-Fi. The board's screen shows a code: type it in to link the board to your account.
+4. Add your devices under **Configure**, then try "turn on my light" in **Ask Gamma**.
 
-## Project layout
+Running your own copy: [docs/SETUP.md](docs/SETUP.md). How the board talks to the server: [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## How it fits together
 
 ```
-src/        firmware (C++, Arduino framework)
-include/    config.h and the secrets template
-web/        dashboard (HTML, CSS, JavaScript) packed into the firmware at build time
-scripts/    build helper that embeds web/ into the firmware
-docs/       images
+ Android app / website ──► Cloudflare Worker + Durable Object ◄── Gamma board
+   (Supabase sign-in)       accounts' boards, chat history, AI      (connects out, so no router setup)
 ```
 
-Built with PlatformIO, ESPAsyncWebServer and AsyncTCP. The dashboard fonts are Syne and JetBrains Mono, under the SIL Open Font License.
+```
+app/        the app: website and Android share it (HTML, CSS, JavaScript, no framework)
+android/    Android wrapper: loads app/ and gives it USB
+cloud/      the server (Cloudflare Worker), its tests and a simulated board
+firmware/   ESP32-S3 firmware (PlatformIO) and the board's local page
+app-tools/  builds the USB flasher library used by the app
+reference/  earlier MQTT experiment, kept for reference
+docs/       setup guide, protocol, images
+```
+
+Built with PlatformIO, ESPAsyncWebServer, AsyncTCP, [esptool-js](https://github.com/espressif/esptool-js) (Apache 2.0) and [usb-serial-for-android](https://github.com/mik3y/usb-serial-for-android) (MIT). The dashboard fonts are Syne and JetBrains Mono, under the SIL Open Font License.

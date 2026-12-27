@@ -4,6 +4,12 @@
 static const char* NVS_NS  = "gamma";
 static const char* NVS_KEY = "devs";
 
+struct Lock {
+  SemaphoreHandle_t m;
+  explicit Lock(SemaphoreHandle_t s) : m(s) { xSemaphoreTakeRecursive(m, portMAX_DELAY); }
+  ~Lock() { xSemaphoreGiveRecursive(m); }
+};
+
 const char* DeviceStore::pinBlockReason(int g) {
   if (!((g >= 0 && g <= 21) || (g >= 26 && g <= 48))) return "does not exist on the ESP32-S3";
   if (g >= 26 && g <= 32) return "is used by the flash chip";
@@ -30,13 +36,14 @@ Device* DeviceStore::find(int gpio) {
 // Servos use LEDC PWM at 50 Hz.
 
 static bool isServo(const String& type) { return type == "servo"; }
+static bool isInput(const String& type) { return type == "button" || type == "switch"; }
 
 static bool activeLow(const String& type) {
   return type == "relay" ? (RELAY_ACTIVE_LOW != 0) : (LED_ACTIVE_LOW != 0);
 }
 
 static bool supportedType(const String& type) {
-  return type == "led" || type == "relay" || type == "servo";
+  return type == "led" || type == "relay" || type == "servo" || isInput(type);
 }
 
 static int servoCount(const std::vector<Device>& list) {
@@ -58,6 +65,10 @@ static bool setupPin(const Device& d) {
     ledcWrite(d.gpio, servoDuty(d.angle));
     return true;
   }
+  if (isInput(d.type)) {
+    pinMode(d.gpio, INPUT_PULLUP);   // wire the button or switch between the pin and GND
+    return true;
+  }
   int off = activeLow(d.type) ? HIGH : LOW;   // OFF level first, so a relay doesn't click
   digitalWrite(d.gpio, off);
   pinMode(d.gpio, OUTPUT);
@@ -68,7 +79,7 @@ static bool setupPin(const Device& d) {
 static void releasePin(const Device& d) {
   if (isServo(d.type)) {
     ledcDetach(d.gpio);
-  } else {
+  } else if (!isInput(d.type)) {
     digitalWrite(d.gpio, activeLow(d.type) ? HIGH : LOW);   // OFF before letting go
   }
   pinMode(d.gpio, INPUT);
@@ -93,11 +104,21 @@ static bool validName(const String& s) {
 
 // ---------- public API ----------
 
-String DeviceStore::upsert(int gpio, String name, const String& type) {
+String DeviceStore::upsert(int gpio, String name, const String& type, String action, int target) {
+  Lock lock(lock_);
   name.trim();
   if (const char* why = pinBlockReason(gpio)) return "GPIO " + String(gpio) + " " + why;
   if (!validName(name)) return "Name must be 1-" + String(NAME_MAX_LEN) + " characters: letters, digits, space, _ or -";
-  if (!supportedType(type)) return "Only LED, Relay and Servo are supported for now (got '" + type + "')";
+  if (!supportedType(type)) return "Unknown device type '" + type + "'";
+  if (reservedPin) if (const char* job = reservedPin(gpio)) return "GPIO " + String(gpio) + " is used by the board itself (" + job + ")";
+  if (!isInput(type) || action == "none") {
+    action = "none";
+    target = -1;
+  } else {
+    if (action != "toggle" && action != "on" && action != "off" && action != "follow") return "Unknown rule";
+    Device* t = find(target);
+    if (!t || (t->type != "led" && t->type != "relay")) return "The rule needs an LED or relay to control";
+  }
 
   for (const auto& d : devices_) {
     if (d.gpio != gpio && d.name.equalsIgnoreCase(name))
@@ -105,6 +126,7 @@ String DeviceStore::upsert(int gpio, String name, const String& type) {
   }
 
   Device* d = find(gpio);
+  if (d) { d->action = action; d->target = target; }
   bool becomesServo = isServo(type) && !(d && isServo(d->type));
   if (becomesServo && servoCount(devices_) >= MAX_SERVOS)
     return "Servo limit reached (" + String(MAX_SERVOS) + " PWM channels)";
@@ -126,7 +148,7 @@ String DeviceStore::upsert(int gpio, String name, const String& type) {
     }
   } else {
     if (devices_.size() >= MAX_DEVICES) return "Device limit reached (" + String(MAX_DEVICES) + ")";
-    Device nd = {(uint8_t)gpio, name, type, false, SERVO_DEFAULT_ANGLE};
+    Device nd = {(uint8_t)gpio, name, type, false, SERVO_DEFAULT_ANGLE, action, target};
     if (!setupPin(nd)) return "Could not start PWM on GPIO " + String(gpio);
     devices_.push_back(nd);
   }
@@ -135,10 +157,12 @@ String DeviceStore::upsert(int gpio, String name, const String& type) {
 }
 
 String DeviceStore::remove(int gpio) {
+  Lock lock(lock_);
   for (size_t i = 0; i < devices_.size(); i++) {
     if (devices_[i].gpio == gpio) {
       releasePin(devices_[i]);   // OFF / stop PWM, then release the pin
       devices_.erase(devices_.begin() + i);
+      for (auto& d : devices_) if (d.target == gpio) { d.target = -1; d.action = "none"; }
       save();
       return "";
     }
@@ -147,15 +171,18 @@ String DeviceStore::remove(int gpio) {
 }
 
 String DeviceStore::setState(int gpio, int state) {
+  Lock lock(lock_);
   Device* d = find(gpio);
   if (!d) return "GPIO " + String(gpio) + " has no device";
   if (isServo(d->type)) return "GPIO " + String(gpio) + " is a servo: set its angle instead";
+  if (isInput(d->type)) return d->name + " is a " + d->type + ", so it cannot be switched from here";
   d->on = (state < 0) ? !d->on : (state != 0);
   drive(*d);
   return "";   // runtime state is not saved: devices always boot OFF
 }
 
 String DeviceStore::setAngle(int gpio, int angle) {
+  Lock lock(lock_);
   Device* d = find(gpio);
   if (!d) return "GPIO " + String(gpio) + " has no device";
   if (!isServo(d->type)) return "GPIO " + String(gpio) + " is not a servo";
@@ -165,7 +192,44 @@ String DeviceStore::setAngle(int gpio, int angle) {
   return "";   // not saved: the angle changes constantly while dragging
 }
 
-void DeviceStore::toJson(JsonDocument& doc) const {
+bool DeviceStore::uses(int gpio) {
+  Lock lock(lock_);
+  return find(gpio) != nullptr;
+}
+
+void DeviceStore::pollInputs(void (*onInput)(const String&, const String&)) {
+  std::vector<std::pair<String, String>> events;   // reported after the lock is released
+  {
+    Lock lock(lock_);
+    uint32_t now = millis();
+    for (auto& d : devices_) {
+      if (!isInput(d.type)) continue;
+      bool pressed = digitalRead(d.gpio) == LOW;
+      Input* in = nullptr;
+      for (auto& i : inputs_) if (i.gpio == d.gpio) in = &i;
+      if (!in) {
+        inputs_.push_back({d.gpio, pressed, now});
+        d.on = pressed;                              // starting position is not an event
+        continue;
+      }
+      if (pressed != in->raw) { in->raw = pressed; in->since = now; continue; }
+      if (pressed == d.on || now - in->since < 30) continue;   // 30 ms debounce
+      d.on = pressed;
+      Device* t = d.action == "none" ? nullptr : find(d.target);
+      if (t && (pressed || d.action == "follow")) {
+        t->on = d.action == "toggle" ? !t->on : d.action == "follow" ? pressed : d.action == "on";
+        drive(*t);
+      }
+      if (d.type == "switch") events.push_back({d.type, d.name + (pressed ? " switched on" : " switched off")});
+      else if (pressed) events.push_back({d.type, d.name + " was pressed"});
+      else events.push_back({"", ""});               // release: only the new state matters
+    }
+  }
+  for (auto& e : events) onInput(e.first, e.second);
+}
+
+void DeviceStore::toJson(JsonDocument& doc) {
+  Lock lock(lock_);
   JsonArray arr = doc["devices"].to<JsonArray>();
   for (const auto& d : devices_) {
     JsonObject o = arr.add<JsonObject>();
@@ -174,6 +238,10 @@ void DeviceStore::toJson(JsonDocument& doc) const {
     o["type"] = d.type;
     o["on"]   = d.on;
     if (isServo(d.type)) o["angle"] = d.angle;
+    if (isInput(d.type)) {
+      o["action"] = d.action;
+      if (d.target >= 0) o["target"] = d.target;
+    }
   }
 }
 
@@ -185,6 +253,7 @@ void DeviceStore::save() {
     o["g"] = d.gpio;
     o["n"] = d.name;
     o["t"] = d.type;
+    if (d.action != "none") { o["a"] = d.action; o["x"] = d.target; }
   }
   String out;
   serializeJson(doc, out);
@@ -201,9 +270,8 @@ void DeviceStore::load() {
     String t = o["t"] | "led";
     if (pinBlockReason(g) || !validName(n) || !supportedType(t) || find(g)) continue;
     if (isServo(t) && servoCount(devices_) >= MAX_SERVOS) continue;
-    Device nd = {(uint8_t)g, n, t, false, SERVO_DEFAULT_ANGLE};
+    Device nd = {(uint8_t)g, n, t, false, SERVO_DEFAULT_ANGLE, o["a"] | "none", o["x"] | -1};
     if (!setupPin(nd)) continue;
     devices_.push_back(nd);
   }
-  Serial.printf("[gamma] restored %u device(s)\n", (unsigned)devices_.size());
 }

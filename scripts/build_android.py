@@ -1,8 +1,10 @@
-"""Build a signed development APK from the app/ folder (sign-in, chat, things, configure)."""
+"""Build a signed APK from the app/ folder (sign-in, chat, things, configure)."""
 
 import argparse
+import base64
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 from zipfile import ZipFile
@@ -11,6 +13,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT / "android"
 BUILD = ROOT / ".build" / "android"
+PUBLISHED = {"_headers"}   # website-only files that do not belong in the APK
 MIN_SDK = "24"
 TARGET_SDK = "35"
 TOOLS_VERSION = "35.0.0"
@@ -46,14 +49,23 @@ def main():
         parser.error(f'Install "platforms;android-{TARGET_SDK}" and "build-tools;{TOOLS_VERSION}" in {sdk}.')
 
     BUILD.mkdir(parents=True, exist_ok=True)
-    keystore = BUILD / "gamma-dev.keystore"
-    if not keystore.exists():
-        run(jdk_executable("keytool"), "-genkeypair", "-keystore", keystore, "-alias", "gamma-dev",
-            "-storepass", "android", "-keypass", "android", "-keyalg", "RSA", "-keysize", 2048,
-            "-validity", 10000, "-dname", "CN=Gamma Development")
+    # Release key from the environment (GitHub secrets); without it, a key kept in this build folder.
+    # Android only installs an update signed with the same key as the installed app.
+    if os.getenv("ANDROID_KEYSTORE_BASE64"):
+        keystore = BUILD / "release.keystore"
+        keystore.write_bytes(base64.b64decode(os.environ["ANDROID_KEYSTORE_BASE64"]))
+        password = os.environ["ANDROID_KEYSTORE_PASSWORD"]
+        alias = os.getenv("ANDROID_KEY_ALIAS", "gamma")
+    else:
+        keystore, password, alias = BUILD / "gamma-dev.keystore", "android", "gamma-dev"
+        if not keystore.exists():
+            run(jdk_executable("keytool"), "-genkeypair", "-keystore", keystore, "-alias", alias,
+                "-storepass", password, "-keypass", password, "-keyalg", "RSA", "-keysize", 2048,
+                "-validity", 10000, "-dname", "CN=Gamma Development")
+    os.environ["GAMMA_KS_PASS"] = password
 
     java = jdk_executable("java")
-    output = BUILD / "Gamma-dev.apk"
+    output = BUILD / "Gamma.apk"
     with tempfile.TemporaryDirectory(dir=BUILD) as directory:
         work = Path(directory)
         resources = work / "resources.zip"
@@ -63,21 +75,23 @@ def main():
         classes = work / "classes"
         classes.mkdir()
 
+        assets = work / "assets"
+        shutil.copytree(ROOT / "app", assets, ignore=lambda _dir, names: [n for n in names if n in PUBLISHED])
         run(aapt, "compile", "--dir", ANDROID / "res", "-o", resources)
         run(aapt, "link", "--manifest", ANDROID / "AndroidManifest.xml", "-I", platform,
             "--min-sdk-version", MIN_SDK, "--target-sdk-version", TARGET_SDK,
-            "-A", ROOT / "app", "-o", unsigned, resources)
+            "-A", assets, "-o", unsigned, resources)
         run(java, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-source", "8", "-target", "8",
             "-Xlint:-options", "-classpath", platform, "-d", classes,
-            *sorted((ANDROID / "src").rglob("*.java")))
+            *sorted((ANDROID / "src").rglob("*.java")), *sorted((ANDROID / "third_party").rglob("*.java")))
         run(java, "-cp", d8, "com.android.tools.r8.D8", "--lib", platform, "--min-api", MIN_SDK,
             "--output", work, *sorted(classes.rglob("*.class")))
         with ZipFile(unsigned, "a") as apk:
             apk.write(work / "classes.dex", "classes.dex")
 
         run(zipalign, "-f", "4", unsigned, aligned)
-        run(java, "-jar", signer, "sign", "--ks", keystore, "--ks-key-alias", "gamma-dev",
-            "--ks-pass", "pass:android", "--key-pass", "pass:android",
+        run(java, "-jar", signer, "sign", "--ks", keystore, "--ks-key-alias", alias,
+            "--ks-pass", "env:GAMMA_KS_PASS", "--key-pass", "env:GAMMA_KS_PASS",
             "--out", signed, aligned)
         run(java, "-jar", signer, "verify", signed)
         signed.replace(output)

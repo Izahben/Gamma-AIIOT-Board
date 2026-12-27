@@ -1,20 +1,26 @@
 #pragma once
 
-// Secrets (Wi-Fi password etc.) live in include/secrets.h, which is git-ignored.
-// If it doesn't exist yet, the build falls back to the safe placeholder values.
-#if __has_include("secrets.h")
-  #include "secrets.h"
-#else
-  #include "secrets.example.h"
-#endif
+#define GAMMA_FW_VERSION "gamma-1.0.0"
 
-#define GAMMA_FW_VERSION "gamma-v0.1"
+// ---- Cloud ----
+// Where the board connects. The app can change it over USB when it flashes the board.
+#define DEFAULT_HOST    "gamma.example.workers.dev"
 
-// ---- Access point ----
-#define AP_SSID         "Gamma"
-// AP_PASS comes from secrets.h
+// ---- Local Wi-Fi (setup, or when there is no internet) ----
+// Name: Gamma-XXXX. The password is random for each board and shown on its screen.
 #define AP_CHANNEL      6
-#define AP_MAX_CLIENTS  4             // dashboard IP is always http://192.168.4.1
+#define AP_MAX_CLIENTS  4             // address is always http://192.168.4.1
+
+// ---- Board pins until changed in the app (-1 = not used) ----
+#define PIN_MIC_SCK   4
+#define PIN_MIC_WS    5
+#define PIN_MIC_SD    6
+#define PIN_AMP_BCLK  7
+#define PIN_AMP_LRC   8
+#define PIN_AMP_DIN   9
+#define PIN_OLED_SDA  10
+#define PIN_OLED_SCL  11
+#define PIN_BATT_ADC  1
 
 // ---- Devices ----
 #define MAX_DEVICES     24

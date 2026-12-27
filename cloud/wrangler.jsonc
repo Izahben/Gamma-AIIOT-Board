@@ -10,8 +10,6 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GammaHub"] }],
   "observability": { "enabled": true },
   "vars": {
-    "SUPABASE_URL": "https://xyhsvplgkfnhevesjstv.supabase.co",
-    "SUPABASE_PUBLISHABLE_KEY": "PASTE_PUBLISHABLE_KEY_HERE",
     // Workers AI models, tried in order. No API key needed.
     "AI_MODELS": "@cf/google/gemma-4-26b-a4b-it,@cf/zai-org/glm-4.7-flash,@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     // Optional secret AI_PROVIDERS adds outside providers (Groq, OpenRouter, Gemini…), tried first:

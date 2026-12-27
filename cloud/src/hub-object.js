@@ -7,6 +7,7 @@ import { createBoardService, PIN_KEYS, ACTIONS } from './boards.js';
 import { createAgent, AgentUnavailable } from './agent.js';
 import { supabaseVerifier, AuthUnavailable } from './auth.js';
 import { buildProviders } from './providers.js';
+import config from '../../app/config.json';
 import * as pairing from './pairing.js';
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -37,7 +38,7 @@ export class GammaHub extends DurableObject {
     this.svc = createBoardService({ db, hub: this.hub });
     this.allow = createLimiter(db);
     this.agent = createAgent({ db, hub: this.hub, svc: this.svc, providers: buildProviders(env), log: (m) => console.warn(m) });
-    this.verify = supabaseVerifier({ url: String(env.SUPABASE_URL ?? '').replace(/\/$/, ''), key: env.SUPABASE_PUBLISHABLE_KEY });
+    this.verify = supabaseVerifier({ url: String(env.SUPABASE_URL || config.projectUrl).replace(/\/$/, ''), key: env.SUPABASE_PUBLISHABLE_KEY || config.publishableKey });
     this.codeTtl = Number(env.CODE_TTL_SECONDS || 600) * 1000;
     // Answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
@@ -275,6 +276,7 @@ export class GammaHub extends DurableObject {
         return send({ t: 'registered', id, secret });
       }
       const row = m.t === 'hello' && typeof m.id === 'string' ? this.q.board.get(m.id) : null;
+      if (m.t === 'hello' && !row) { send({ t: 'unknown_board' }); return ws.close(4004, 'unauthorized'); }   // forgotten after 30 unlinked days: register again
       const tagged = row && this.ctx.getTags(ws).includes('b:' + row.id);
       if (!row || !tagged || typeof m.secret !== 'string' || !pairing.secretMatches(m.secret, row.secret_hash)) return ws.close(4004, 'unauthorized');
       this.hub.dropOthers(row.id, ws);

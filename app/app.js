@@ -31,7 +31,8 @@ function toast(text) {
 
 // ---------------------------------------------------------------- config
 let cfg = { projectUrl: '', publishableKey: '', backendUrl: '' };
-const backendBase = () => (store.get('gamma.backend') || cfg.backendUrl || location.origin).replace(/\/+$/, '');
+// The website talks to the server it came from; the installed app to the one it was built for.
+const backendBase = () => ((window.GammaBoard && cfg.backendUrl) || location.origin).replace(/\/+$/, '');
 
 // ---------------------------------------------------------------- sign-in (Supabase Auth REST)
 const SESSION_KEY = 'gamma.session';
@@ -63,7 +64,7 @@ const auth = {
     this.save(this.toSession(await this.request('token?grant_type=password', { email, password })));
   },
   async signUp(email, password) {
-    const d = await this.request('signup', { email, password });
+    const d = await this.request('signup?redirect_to=' + encodeURIComponent(backendBase() + '/'), { email, password });
     if (d.access_token) { this.save(this.toSession(d)); return 'signed-in'; }
     return 'confirm-email';
   },
@@ -99,7 +100,7 @@ function friendlyAuthError(d) {
   if (/already registered|already been registered/i.test(m)) return 'That email already has an account. Use Sign in.';
   if (/password/i.test(m) && /(short|least|weak|characters)/i.test(m)) return 'Use a longer password (at least 8 characters).';
   if (/rate limit|too many/i.test(m)) return 'Too many attempts. Wait a few minutes and try again.';
-  if (/invalid.*api.*key|apikey/i.test(m)) return 'The app has the wrong Supabase key. Check app/config.json.';
+  if (/invalid.*api.*key|apikey/i.test(m)) return 'Sign-in is not set up correctly on this server.';
   return m || 'Sign-in failed. Try again.';
 }
 
@@ -117,7 +118,7 @@ async function call(method, path, body, retried = false) {
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(30000),
     });
-  } catch { throw new ApiError('Could not reach the Gamma server. Check your internet connection and the backend address in Settings.', 0); }
+  } catch { throw new ApiError('Could not reach the Gamma server. Check your internet connection.', 0); }
   const data = await res.json().catch(() => null);
   if (res.status === 401 && !retried) {
     try { await auth.refresh(); return call(method, path, body, true); } catch { showAuth(); throw new ApiError('Please sign in again.', 401); }
@@ -178,6 +179,7 @@ async function connectLive() {
   };
   mine.onclose = () => { if (ws === mine) { app.live = false; ws = null; if (wsWanted) scheduleReconnect(); } };
   mine.onerror = () => {};
+  const beat = setInterval(() => { if (mine.readyState === 1) mine.send('ping'); else if (mine.readyState > 1) clearInterval(beat); }, 30000);
 }
 function scheduleReconnect() {
   clearTimeout(wsTimer);
@@ -199,7 +201,7 @@ function onLive(m) {
     if (!app.messages.some((x) => x.id === m.message.id)) app.messages.push(m.message);
     view.onMessage?.(m.message);
   } else if (m.t === 'event' && m.id === app.boardId) {
-    toast(`Board: ${m.name}`);
+    toast(m.text || m.name);
   } else if (m.t === 'unlinked') {
     loadBoards().then(refreshView).catch(() => {});
   }
@@ -227,6 +229,7 @@ function render() {
   });
   view = {};
   const root = h('div', { class: 'page' });
+  root.append = (...kids) => Element.prototype.append.apply(root, kids.filter((k) => k != null && k !== false));
   $('view').replaceChildren(root);
   ROUTES[route](root);
 }
@@ -274,7 +277,7 @@ function pairForm(onLinked) {
     });
   } },
     h('div', { class: 'field' }, h('label', { for: 'pair-code' }, 'Pairing code from the board screen'), code),
-    h('p', { class: 'hint' }, 'Power on your Gamma board. Its screen shows a 16-character code. It works for 10 minutes and only once.'),
+    h('p', { class: 'hint' }, 'The board shows this code when it is online. A code works once, for 10 minutes. New board? Start on the ', h('a', { href: '#firmware' }, 'Firmware'), ' page.'),
     btn, status);
   return form;
 }
@@ -291,7 +294,7 @@ ROUTES.home = (root) => {
   root.append(h('div', { class: 'actions' },
     h('a', { class: 'action' + (b ? '' : ' primary'), href: '#boards' }, h('b', {}, b ? 'My boards' : 'Link your device'), h('span', {}, b ? 'Switch or add a Gamma board' : 'Enter the code shown on the board screen')),
     h('a', { class: 'action' + (b ? ' primary' : ''), href: '#ask' }, h('b', {}, 'Ask Gamma'), h('span', {}, 'Chat or give commands, for example “turn on my lights”')),
-    h('a', { class: 'action', href: '#configure' }, h('b', {}, 'Configure device'), h('span', {}, 'Add LEDs, relays, servos and set hardware pins'))));
+    h('a', { class: 'action', href: '#configure' }, h('b', {}, 'Configure device'), h('span', {}, 'Add LEDs, relays, servos, buttons and set hardware pins'))));
   if (!b) { root.append(h('h2', {}, 'Link your device'), h('div', { class: 'card' }, pairForm(() => { location.hash = 'things'; }))); }
   else if (offlineBanner()) { root.append(h('div', { style: 'margin-top:16px' }, offlineBanner())); }
   view.update = () => { if (route === 'home') render(); };
@@ -358,7 +361,12 @@ function deviceCard(d, online) {
   const status = h('span', { class: 'meta' }, d.type === 'servo' ? `${d.angle}°` : d.on ? 'ON' : 'OFF');
   const err = h('p', { class: 'status bad', role: 'status' });
   let control;
-  if (d.type === 'servo') {
+  if (d.type === 'button' || d.type === 'switch') {
+    const t = (app.state?.devices ?? []).find((x) => x.gpio === d.target);
+    const does = { toggle: 'toggles', on: 'turns on', off: 'turns off', follow: 'controls' }[d.action];
+    status.textContent = `${d.on ? (d.type === 'button' ? 'PRESSED' : 'ON') : (d.type === 'button' ? 'RELEASED' : 'OFF')} · ${does && t ? `${does} ${t.name}` : 'message only'}`;
+    control = h('span', { class: 'dot' + (d.on ? ' live' : '') });
+  } else if (d.type === 'servo') {
     const slider = h('input', { type: 'range', min: '0', max: '180', value: String(d.angle ?? 90), 'aria-label': `${d.name} angle`, disabled: !online });
     slider.addEventListener('input', () => { status.textContent = `${slider.value}°`; });
     slider.addEventListener('change', async () => {
@@ -404,20 +412,40 @@ ROUTES.configure = (root) => {
   // add a device
   const name = h('input', { id: 'dev-name', maxlength: '23', required: true, placeholder: 'Desk LED', autocomplete: 'off' });
   const gpio = h('input', { id: 'dev-gpio', type: 'number', min: '0', max: '48', required: true, inputmode: 'numeric' });
-  const type = h('select', { id: 'dev-type' }, h('option', { value: 'led' }, 'LED'), h('option', { value: 'relay' }, 'Relay'), h('option', { value: 'servo' }, 'Servo'));
+  const type = h('select', { id: 'dev-type' }, h('option', { value: 'led' }, 'LED'), h('option', { value: 'relay' }, 'Relay'), h('option', { value: 'servo' }, 'Servo'), h('option', { value: 'button' }, 'Push button'), h('option', { value: 'switch' }, 'Switch'));
+  const action = h('select', { id: 'dev-action' });
+  const target = h('select', { id: 'dev-target' });
+  const targetField = h('div', { class: 'field' }, h('label', { for: 'dev-target' }, 'Device it controls'), target);
+  const rule = h('div', { class: 'hidden' }, h('div', { class: 'field' }, h('label', { for: 'dev-action' }, 'When it changes'), action), targetField, h('p', { class: 'hint' }, 'Wire it between the pin and GND.'));
+  const paintRule = () => {
+    const input = type.value === 'button' || type.value === 'switch';
+    rule.classList.toggle('hidden', !input);
+    if (!input) return;
+    const opts = type.value === 'button'
+      ? [['none', 'Only show a message'], ['toggle', 'Toggle a device'], ['on', 'Turn a device on'], ['off', 'Turn a device off'], ['follow', 'On while pressed, otherwise off']]
+      : [['none', 'Only show a message'], ['follow', 'Switch on: device on. Switch off: device off'], ['toggle', 'Toggle a device when switched on']];
+    const keep = action.value;
+    action.replaceChildren(...opts.map(([v, t]) => h('option', { value: v }, t)));
+    if (opts.some(([v]) => v === keep)) action.value = keep;
+    const outs = (app.state?.devices ?? []).filter((d) => d.type === 'led' || d.type === 'relay');
+    target.replaceChildren(...outs.map((d) => h('option', { value: d.gpio }, d.name)));
+    targetField.classList.toggle('hidden', action.value === 'none');
+  };
+  type.addEventListener('change', paintRule); action.addEventListener('change', paintRule);
   const addStatus = h('p', { class: 'status', role: 'status' });
   const addBtn = h('button', { class: 'btn btn-accent', type: 'submit' }, 'Add device');
   gpio.addEventListener('input', () => { const why = st.blocked?.[gpio.value]; addStatus.className = 'status' + (why ? ' bad' : ''); addStatus.textContent = why ? `GPIO ${gpio.value} ${why}.` : ''; });
   root.append(h('h2', {}, 'Add a device'), h('form', { class: 'card', onsubmit: async (e) => {
     e.preventDefault();
     await run(addBtn, addStatus, async () => {
-      app.state = await call('POST', boardPath('/devices'), { gpio: Number(gpio.value), name: name.value.trim(), type: type.value });
-      name.value = ''; gpio.value = ''; paintDevices();
+      app.state = await call('POST', boardPath('/devices'), { gpio: Number(gpio.value), name: name.value.trim(), type: type.value,
+        ...(rule.classList.contains('hidden') ? {} : { action: action.value, ...(action.value === 'none' ? {} : { target: Number(target.value) }) }) });
+      name.value = ''; gpio.value = ''; paintDevices(); paintRule();
     }, 'Added. It now appears in Things.');
   } },
     h('div', { class: 'field' }, h('label', { for: 'dev-name' }, 'Name (the AI uses this name)'), name),
     h('div', { class: 'field' }, h('label', { for: 'dev-gpio' }, 'GPIO pin'), gpio),
-    h('div', { class: 'field' }, h('label', { for: 'dev-type' }, 'Type'), type),
+    h('div', { class: 'field' }, h('label', { for: 'dev-type' }, 'Type'), type), rule,
     addBtn, addStatus));
 
   // existing devices
@@ -455,7 +483,7 @@ ROUTES.configure = (root) => {
     for (const [k, inp] of Object.entries(inputs)) pins[k] = inp.value.trim() === '' ? null : Number(inp.value);
     await run(pinBtn, pinStatus, async () => {
       app.state = await call('POST', boardPath('/pins'), { pins, hw: { batteryFitted: fitted.checked, batteryRatio: Number(ratio.value) || 2 } });
-    }, 'Saved on the board. Restart the board if a change does not take effect.');
+    }, 'Saved on the board.');
   } },
     h('p', { class: 'hint' }, 'Match these to how your PCB is wired. Leave a pin empty if it is not used. Pins on the flash, PSRAM, USB or serial console are refused.'),
     h('div', { class: 'pins' }, ...pinFields),
@@ -464,8 +492,6 @@ ROUTES.configure = (root) => {
     h('div', { class: 'field' }, h('label', { for: 'bat-ratio' }, 'Divider ratio (2 for two equal resistors)'), ratio),
     pinBtn, pinStatus));
 
-  root.append(h('h2', {}, 'Buttons and switches'), h('div', { class: 'card' },
-    h('p', {}, 'Rules like “when this button is pressed, toggle the lamp” need support in the board firmware, which is the next update. They will appear here.')));
   view.update = () => { /* keep what you are typing */ };
 };
 
@@ -501,33 +527,124 @@ ROUTES.boards = (root) => {
   view.update = () => { if (!document.activeElement || document.activeElement.tagName !== 'INPUT') paint(); };
 };
 
+const APK_URL = 'https://github.com/Izahben/Gamma-AIIOT-Board/releases/latest/download/Gamma.apk';
+
 ROUTES.settings = (root) => {
-  const url = h('input', { id: 'backend-url', type: 'url', placeholder: location.origin, value: store.get('gamma.backend') || '', autocomplete: 'off', inputmode: 'url' });
-  const status = h('p', { class: 'status', role: 'status' });
-  const test = h('button', { class: 'btn', type: 'button' }, 'Test connection');
-  const save = h('button', { class: 'btn btn-accent', type: 'submit' }, 'Save');
-  test.addEventListener('click', () => run(test, status, async () => {
-    const base = (url.value.trim() || cfg.backendUrl || location.origin).replace(/\/+$/, '');
-    const r = await fetch(base + '/healthz', { signal: AbortSignal.timeout(8000) }).catch(() => null);
-    if (!r || !r.ok) throw new Error('No Gamma server answered at that address.');
-  }, 'Connected. The Gamma server answered.'));
+  const live = h('b', {});
+  const paint = () => { live.textContent = app.live ? 'connected' : 'reconnecting…'; };
+  paint();
   root.append(h('h1', {}, 'Settings'),
-    h('h2', {}, 'Gamma server'),
-    h('form', { class: 'card', onsubmit: (e) => {
-      e.preventDefault();
-      const v = url.value.trim().replace(/\/+$/, '');
-      if (v && !/^https?:\/\//i.test(v)) { status.className = 'status bad'; status.textContent = 'The address must start with https://'; return; }
-      if (v) store.set('gamma.backend', v); else store.del('gamma.backend');
-      status.className = 'status good'; status.textContent = 'Saved. Reconnecting…';
-      disconnectLive(); connectLive(); loadBoards().then(refreshView).catch((er) => { status.className = 'status bad'; status.textContent = er.message; });
-    } },
-      h('div', { class: 'field' }, h('label', { for: 'backend-url' }, 'Backend address'), url),
-      h('p', { class: 'hint' }, 'Where your Gamma backend runs. The installed Android app can only talk to the address it was built with; to switch servers there, rebuild the app with the new address in config.json.'),
-      h('div', { class: 'row' }, save, test), status),
-    h('h2', {}, 'Connection'),
-    h('div', { class: 'card' }, h('p', {}, 'Live updates: ', h('b', { id: 'live-state' }, app.live ? 'connected' : 'reconnecting…')),
-      h('p', { class: 'hint mono' }, backendBase())),
-    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', {}, 'Gamma app 0.2'), h('p', { class: 'hint' }, 'Your AI keys stay on the server. This app only holds your sign-in.')));
+    h('h2', {}, 'Connection'), h('div', { class: 'card' }, h('p', {}, 'Live updates: ', live), h('p', { class: 'hint mono' }, backendBase().replace(/^https?:\/\//, ''))),
+    window.GammaBoard ? null : h('h2', {}, 'Android app'),
+    window.GammaBoard ? null : h('div', { class: 'card' }, h('p', {}, 'Install Gamma on your phone. It can also flash a board over a USB cable.'), h('p', {}, h('a', { class: 'btn btn-accent', href: APK_URL, rel: 'noopener' }, 'Download the APK'))),
+    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', {}, 'Gamma 1.0'), h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Chat history is kept with your board and deleted when you unlink it.')));
+  view.update = paint;
+};
+
+// Plug in, flash, Wi-Fi, link. Kept outside the page so moving around the app does not lose the cable.
+const cable = { port: null, con: null };
+ROUTES.firmware = (root) => {
+  root.append(h('h1', {}, 'Firmware'), h('p', { class: 'muted' }, 'Install Gamma on a board with a USB cable, then link it to your account.'));
+  if (!GammaUsbLink.supported()) {
+    return root.append(h('div', { class: 'card', style: 'margin-top:14px' }, h('p', {}, 'This browser cannot use USB. Open Gamma in Chrome or Edge on a computer, or use the Android app with a USB OTG cable.'),
+      h('p', {}, h('a', { class: 'btn btn-accent', href: APK_URL }, 'Get the Android app'))));
+  }
+
+  // 1. flash
+  const status = h('p', { class: 'status', role: 'status' });
+  const bar = h('progress', { max: '1', value: '0', class: 'hidden', 'aria-label': 'Flashing progress' });
+  const erase = h('input', { id: 'fw-erase', type: 'checkbox' });
+  const flashBtn = h('button', { class: 'btn btn-accent', type: 'button' }, 'Flash the board');
+  const skipBtn = h('button', { class: 'btn', type: 'button' }, 'Already flashed: connect');
+  const logBox = h('pre', { class: 'log' });
+  const log = (t) => { logBox.textContent = (logBox.textContent + t + '\n').slice(-6000); };
+  const setStatus = (t, cls = '') => { status.className = 'status ' + cls; status.textContent = t; };
+  const busy = (on) => { flashBtn.disabled = skipBtn.disabled = on; };
+
+  async function connect(doFlash) {
+    busy(true); bar.classList.add('hidden'); setup.replaceChildren();
+    try {
+      if (cable.con) { await cable.con.close(); cable.con = null; }
+      cable.port = await GammaUsbLink.choosePort();        // must be first: browsers only allow it right after a tap
+      if (doFlash) {
+        setStatus('Downloading the firmware…');
+        const fw = await GammaUsbLink.loadFirmware([backendBase() + '/', './']);
+        bar.value = 0; bar.classList.remove('hidden');
+        await GammaUsbLink.flash(cable.port, fw, { erase: erase.checked, onStatus: setStatus, onProgress: (v) => { bar.value = v; }, onLog: log });
+        setStatus('Flashed. Waiting for Gamma to start…');
+      } else setStatus('Looking for Gamma on this board…');
+      cable.con = await GammaUsbLink.openConsole(cable.port);
+      setStatus(doFlash ? 'Gamma is installed and running.' : 'Connected.', 'good');
+      if (route === 'firmware') paintSetup();
+    } catch (e) {
+      setStatus(doFlash || !/answer|come back/.test(e.message) ? e.message : 'Gamma did not answer. If this board has never been flashed, use “Flash the board”.', 'bad');
+    } finally { busy(false); }
+  }
+  flashBtn.addEventListener('click', () => connect(true));
+  skipBtn.addEventListener('click', () => connect(false));
+  root.append(h('h2', {}, '1. Install'), h('div', { class: 'card' },
+    h('p', {}, GammaUsbLink.native() ? 'Connect the board to this phone with a USB cable (use an OTG adapter if needed).' : 'Connect the board to this computer with a USB cable.'),
+    h('div', { class: 'row field' }, erase, h('label', { for: 'fw-erase', style: 'margin:0' }, 'Erase everything first (saved Wi-Fi, devices and account link)')),
+    h('div', { class: 'row' }, flashBtn, skipBtn), bar, status,
+    h('details', {}, h('summary', { class: 'hint' }, 'Details'), logBox)));
+
+  // 2. Wi-Fi, 3. link
+  const setup = h('div', {});
+  root.append(setup);
+  let timer;
+  async function paintSetup() {
+    clearInterval(timer);
+    const con = cable.con;
+    const ssid = h('input', { id: 'wifi-ssid', maxlength: '32', required: true, autocomplete: 'off', list: 'wifi-list' });
+    const nets = h('datalist', { id: 'wifi-list' });
+    const pass = h('input', { id: 'wifi-pass', type: 'password', maxlength: '63', autocomplete: 'off' });
+    const wst = h('p', { class: 'status', role: 'status' });
+    const save = h('button', { class: 'btn btn-accent', type: 'submit' }, 'Connect the board');
+    const scan = h('button', { class: 'btn', type: 'button' }, 'Search networks');
+    scan.addEventListener('click', () => run(scan, wst, async () => {
+      const { networks } = await con.ask('networks', {}, 15000);
+      nets.replaceChildren(...networks.map((n) => h('option', { value: n.ssid })));
+      if (networks[0] && !ssid.value) ssid.value = networks[0].ssid;
+      wst.textContent = `${networks.length} found. Pick one in the name field.`;
+    }));
+    const codeBox = h('div', {});
+    const linkStatus = h('p', { class: 'status', role: 'status' });
+    const find = h('button', { class: 'btn btn-sm', type: 'button' }, 'Screen is blank? Find it');
+    find.addEventListener('click', () => run(find, linkStatus, async () => {
+      const r = await con.ask('findscreen', {}, 15000);
+      if (!r.ok) throw new Error('No screen answered. Check its wiring; you can still link with the code shown here.');
+      linkStatus.className = 'status good'; linkStatus.textContent = `Found the screen on SDA ${r.sda}, SCL ${r.scl} and saved it.`;
+    }));
+    const useCode = h('button', { class: 'btn btn-sm', type: 'button' }, 'Read the code over USB');
+    setup.replaceChildren(
+      h('h2', {}, '2. Wi-Fi'), h('form', { class: 'card', onsubmit: async (e) => {
+        e.preventDefault();
+        await run(save, wst, async () => {
+          await con.ask('wifi', { ssid: ssid.value, pass: pass.value, host: new URL(backendBase()).hostname });
+          pass.value = '';
+        }, 'Saved on the board. Connecting…');
+      } }, h('div', { class: 'field' }, h('label', { for: 'wifi-ssid' }, 'Network name (2.4 GHz)'), ssid, nets), h('div', { class: 'field' }, h('label', { for: 'wifi-pass' }, 'Password'), pass), h('div', { class: 'row' }, save, scan), wst),
+      h('h2', {}, '3. Link to your account'), h('div', { class: 'card' }, codeBox, h('div', { class: 'row' }, find, useCode), linkStatus));
+
+    let stage = '', latest = '';
+    useCode.addEventListener('click', () => { const i = $('pair-code'); if (i && latest) i.value = latest; else { linkStatus.className = 'status bad'; linkStatus.textContent = 'The board has no code yet. It needs to be online first.'; } });
+    const poll = async () => {
+      if (route !== 'firmware' || cable.con !== con || !setup.isConnected) return clearInterval(timer);
+      let i; try { i = await con.ask('info', {}, 2500); } catch { if (!con.alive) { clearInterval(timer); setStatus('The cable was unplugged. That is fine once the board is online.'); } return; }
+      latest = i.code;
+      if (!ssid.value && i.ssid && document.activeElement !== ssid) ssid.value = i.ssid;
+      if (i.ssid && !save.disabled) { wst.className = 'status' + (i.online ? ' good' : ''); wst.textContent = i.online ? `Online through ${i.ssid}.` : i.wifi ? 'On Wi-Fi. Reaching the Gamma server…' : `Joining ${i.ssid}… If this takes more than 30 seconds, check the password.`; }
+      const next = i.paired ? 'paired' : i.code ? 'code' : 'wait';
+      if (next !== stage) {
+        stage = next;
+        if (next === 'paired') codeBox.replaceChildren(h('p', {}, 'This board is linked. '), h('p', {}, h('a', { class: 'btn btn-accent', href: '#things' }, 'Open Things')));
+        else if (next === 'code') codeBox.replaceChildren(pairForm(() => {}));
+        else codeBox.replaceChildren(h('p', { class: 'muted' }, 'When the board is online, its screen shows a code to type here.'));
+      }
+    };
+    await poll(); timer = setInterval(poll, 2000);
+  }
+  if (cable.con?.alive) { setStatus('Connected.', 'good'); paintSetup(); }
 };
 
 ROUTES.account = (root) => {
@@ -595,7 +712,7 @@ async function enterApp() {
   if (!cfg.publishableKey || !cfg.publishableKey.startsWith('sb_publishable_')) {
     $('auth-screen').classList.remove('hidden');
     $('auth-status').className = 'status bad';
-    $('auth-status').textContent = 'Paste your Supabase publishable key into app/config.json, then reload.';
+    $('auth-status').textContent = 'Sign-in is not set up on this server yet.';
     $('auth-submit').disabled = true;
     return;
   }
