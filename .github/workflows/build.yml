@@ -6,7 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 permissions: { contents: read }
-concurrency: { group: build-${{ github.ref }}, cancel-in-progress: true }
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   server:
@@ -57,7 +59,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: Gamma-apk }
       - name: Publish
-        env: { GH_TOKEN: '${{ github.token }}' }
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if grep -q PASTE_ app/config.json || ! grep -q '"backendUrl": "https://' app/config.json; then echo "::notice::app/config.json is not live yet, not publishing"; exit 0; fi
           version=$(sed -n 's/.*versionName="\([^"]*\)".*/\1/p' android/AndroidManifest.xml)
