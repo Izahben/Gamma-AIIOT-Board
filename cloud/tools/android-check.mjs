@@ -44,6 +44,19 @@ ok('app opens on the sign-in page, WebView ' + await run('return /Chrome\\/(\\d+
 await run(`document.getElementById('auth-email').value='nobody-${Date.now()}@example.com';document.getElementById('auth-password').value='not-a-real-password';document.getElementById('auth-form').requestSubmit()`);
 let said = '';
 for (let i = 0; i < 40 && !said; i++) { await sleep(500); said = await run("return document.getElementById('auth-status').textContent"); }
+if (said !== 'Wrong email or password.') {      // say why, not only that it failed
+  console.log('DIAG', JSON.stringify(await run(`
+    const out={online:navigator.onLine,cfg,csp:[]};
+    document.addEventListener('securitypolicyviolation',e=>out.csp.push(e.violatedDirective+' '+e.blockedURI+' | '+e.originalPolicy));
+    const t=async(n,u,o)=>{try{const r=await fetch(u,o);out[n]=r.status+' '+r.type}catch(e){out[n]=String(e)}};
+    await t('supabaseGet',cfg.projectUrl+'/auth/v1/settings',{headers:{apikey:cfg.publishableKey}});
+    await t('supabaseNoCors',cfg.projectUrl+'/auth/v1/health',{mode:'no-cors'});
+    await t('supabasePost',cfg.projectUrl+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'Content-Type':'application/json',apikey:cfg.publishableKey},body:'{}'});
+    await t('gamma',cfg.backendUrl+'/healthz');
+    await new Promise(r=>setTimeout(r,500));return out`), null, 1));
+  for (const c of [['ping', '-c', '1', '-W', '5', '8.8.8.8'], ['ping', '-c', '1', '-W', '5', 'xyhsvplgkfnhevesjstv.supabase.co']]) { try { console.log('DIAG', adb('shell', ...c).split('\n').slice(0, 2).join(' / ')); } catch (e) { console.log('DIAG', c.at(-1), 'failed', e.stdout, e.stderr); } }
+  console.log(adb('logcat', '-d').split('\n').filter((l) => /chromium|cr_|gamma/i.test(l)).slice(-25).map((l) => 'DIAG ' + l).join('\n'));
+}
 assert.equal(said, 'Wrong email or password.'); ok('sign-in reaches Supabase and reads its answer');
 
 const r = await run("const r=await fetch(backendBase()+'/v1/boards',{headers:{Authorization:'Bearer '+'x'.repeat(40)}});return [r.status,(await r.json()).error]");
