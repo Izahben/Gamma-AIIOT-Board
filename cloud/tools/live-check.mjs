@@ -10,13 +10,19 @@ const base = cfg.backendUrl;
 const get = (p, o) => fetch(base + p, { ...o, signal: AbortSignal.timeout(20000) });
 const ok = (m) => console.log('  ok  ' + m);
 
-// A push also redeploys the site, so wait until it serves these settings.
-let live;
+// A push also redeploys the site, and for a moment old and new files are served side by side. Wait until all are new.
+const local = (p) => fs.readFileSync(new URL('../../app' + p, import.meta.url));
+const FILES = ['/app.js', '/app.css', '/firmware/manifest.json', ...JSON.parse(local('/firmware/manifest.json')).parts.map((p) => '/firmware/' + p.file)];
+const current = async (p) => Buffer.from(await (await get(p)).arrayBuffer()).equals(local(p));
+let live, waiting = FILES;
 for (let i = 0; i < 40; i++) {
   live = await get('/config.json').then((r) => r.json()).catch(() => null);
-  if (live?.publishableKey === cfg.publishableKey && live?.backendUrl === base) break;
+  waiting = [];
+  for (const p of FILES) if (!(await current(p).catch(() => false))) waiting.push(p);
+  if (!waiting.length && live?.publishableKey === cfg.publishableKey && live?.backendUrl === base) break;
   await new Promise((r) => setTimeout(r, 15000));
 }
+assert.deepEqual(waiting, [], 'the site still serves other versions of these files');
 assert.deepEqual(live, cfg, 'the site does not serve the current app/config.json');
 assert.equal((await (await get('/healthz')).json()).ok, true); ok(base + ' is up with the current settings');
 
