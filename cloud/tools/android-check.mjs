@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 
 const APP = 'com.gamma.iot.dev';
-const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8' });
+const adb = (...a) => execFileSync('adb', a, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (m) => console.log('  ok  ' + m);
 
@@ -35,6 +35,15 @@ async function open() {
   }
   throw new Error('the app never showed its page\n' + adb('logcat', '-d', '-t', '80'));
 }
+
+// A fresh emulator can take a while to get online, and that would look just like a broken app.
+const host = 'xyhsvplgkfnhevesjstv.supabase.co';
+const online = () => { try { adb('shell', 'ping', '-c', '1', '-W', '3', host); return true; } catch (e) { return /PING/.test(e.stdout ?? ''); } };   // a resolved name is enough
+adb('shell', 'svc', 'wifi', 'enable'); adb('shell', 'svc', 'data', 'enable');
+let up = false;
+for (let i = 0; i < 60 && !(up = online()); i++) await sleep(3000);
+if (!up) { console.log(adb('shell', 'dumpsys', 'connectivity').split('\n').slice(0, 25).join('\n')); throw new Error('the emulator has no internet, so the app was not tested'); }
+ok('emulator is online');
 
 adb('install', '-r', process.argv[2]);
 let run = await open();
