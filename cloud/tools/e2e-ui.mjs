@@ -49,7 +49,7 @@ let chip, chipSocket, usbSocket; const flashFile = path.join(appDir, '..', `gamm
 async function powerChip(download) {
   chipSocket?.destroy(); if (chip) { chip.kill(); await new Promise((r) => chip.once('exit', r)); }
   const port = 20000 + Math.floor(Math.random() * 20000);
-  chip = spawn(QEMU, ['-nographic', '-machine', 'esp32s3', ...(download ? ['-global', 'driver=esp32s3.gpio,property=strap_mode,value=0x07'] : []), '-drive', `file=${flashFile},if=mtd,format=raw`, '-serial', `tcp:127.0.0.1:${port},server,nowait`], { stdio: 'ignore' });
+  chip = spawn(QEMU, ['-nographic', '-machine', 'esp32s3', '-m', '8M', '-global', 'driver=ssi_psram,property=is_octal,value=true', ...(download ? ['-global', 'driver=esp32s3.gpio,property=strap_mode,value=0x07'] : []), '-drive', `file=${flashFile},if=mtd,format=raw`, '-serial', `tcp:127.0.0.1:${port},server,nowait`], { stdio: 'ignore' });
   for (let i = 0; i < 50; i++) { await sleep(100); chipSocket = net.connect(port, '127.0.0.1'); if (await new Promise((r) => { chipSocket.once('connect', () => r(true)); chipSocket.once('error', () => r(false)); })) break; }
   chipSocket.on('data', (d) => usbSocket?.send(d)); chipSocket.on('error', () => {});
 }
@@ -85,7 +85,7 @@ try {
   step = 'menu'; await page.click('#menu-btn'); await page.waitForFunction(() => document.getElementById('sidebar').getBoundingClientRect().left >= 0); ok('menu: ' + (await page.locator('#sidebar a').allInnerTexts()).map((x) => x.split('\n').pop().trim()).join(', ')); await shot('03-menu'); await page.keyboard.press('Escape');
 
   if (QEMU) {
-    step = 'flash'; fs.writeFileSync(flashFile, Buffer.alloc(4 * 1024 * 1024, 0xff)); await powerChip(true);
+    step = 'flash'; fs.writeFileSync(flashFile, Buffer.alloc(16 * 1024 * 1024, 0xff)); await powerChip(true);
     await go('firmware'); await page.click('button:has-text("Flash the board")'); await see('progress:not(.hidden)', { timeout: 60000 }); await shot('04-flashing');
     await see('.status.good:has-text("installed and running")', { timeout: 90000 }); assert.equal(resets, 1); ok('flashed an ESP32-S3 over its serial port; Gamma booted and answered');
     await page.fill('#wifi-ssid', 'Home'); await page.fill('#wifi-pass', 'short'); await page.click('button:has-text("Connect the board")'); await see('.status.bad:has-text("8 or more")');

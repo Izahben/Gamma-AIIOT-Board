@@ -1,6 +1,6 @@
 #pragma once
 
-#define GAMMA_FW_VERSION "gamma-1.1.0"
+#define GAMMA_FW_VERSION "gamma-1.2.0"
 
 // ---- Cloud ----
 // Where the board connects. The app can change it over USB when it flashes the board.
@@ -12,14 +12,14 @@
 #define AP_MAX_CLIENTS  4             // address is always http://192.168.4.1
 
 // ---- Board pins until changed in the app (-1 = not used) ----
-#define PIN_MIC_SCK   4
-#define PIN_MIC_WS    5
+#define PIN_MIC_SCK   5
+#define PIN_MIC_WS    4
 #define PIN_MIC_SD    6
-#define PIN_AMP_BCLK  7
-#define PIN_AMP_LRC   8
-#define PIN_AMP_DIN   9
-#define PIN_OLED_SDA  10
-#define PIN_OLED_SCL  11
+#define PIN_AMP_BCLK  15
+#define PIN_AMP_LRC   16
+#define PIN_AMP_DIN   7
+#define PIN_OLED_SDA  41
+#define PIN_OLED_SCL  42
 #define PIN_BATT_ADC  1
 
 // ---- Devices ----

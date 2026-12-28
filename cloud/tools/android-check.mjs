@@ -1,9 +1,10 @@
 // Runs the real Android app on an emulator against the real Supabase project and Gamma server.
-//   node tools/android-check.mjs path/to/Gamma-test.apk     (needs adb and a running emulator)
+//   node cloud/tools/android-check.mjs Gamma-test.apk Gamma-newer.apk     (from the repo root; needs adb and a running emulator)
 // It signs in with an address that has no account, so it creates nothing: a clear "wrong password" answer
 // proves the phone reached Supabase and could read the reply.
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { appendFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import WebSocket from 'ws';
 
 const APP = 'com.gamma.iot.dev';
@@ -12,8 +13,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (m) => console.log('  ok  ' + m);
 
 // Open the app and return a function that runs JavaScript inside its page.
-async function open() {
-  adb('shell', 'am', 'start', '-W', '-n', `${APP}/.MainActivity`);
+async function open(...extra) {
+  adb('shell', 'am', 'start', '-W', '-n', `${APP}/.MainActivity`, ...extra);
+  return connect();
+}
+async function connect() {
   for (let i = 0; i < 60; i++) {
     await sleep(1000);
     try {
@@ -79,4 +83,59 @@ assert.equal(await run("return fetch('https://example.com/').then(()=>'open',()=
 await run("store.set('gamma.test','kept')"); await sleep(3000);
 adb('shell', 'am', 'force-stop', APP); run = await open(); await sleep(1500);
 assert.equal(await run("return store.get('gamma.test')"), 'kept'); ok('saved sign-ins survive closing the app');
+
+// Updates. The test build may read them from its own folder instead of GitHub.
+const FOLDER = `/data/user/0/${APP}/files/test`, tmp = '.build/update-test', FROM = ['--es', 'updates', FOLDER];
+const put = (file, name) => {
+  adb('push', file, `/data/local/tmp/${name}`);
+  adb('shell', `run-as ${APP} mkdir -p files/test && cat /data/local/tmp/${name} | run-as ${APP} sh -c 'cat > files/test/${name}'`);
+};
+const screens = (build, change) => {          // sign a changed copy of the screens, as the release does
+  rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true }); cpSync('app', `${tmp}/app`, { recursive: true });
+  change(`${tmp}/app/app.js`);
+  execFileSync('python3', ['scripts/build_screens.py', '--app', `${tmp}/app`, '--out', `${tmp}/out`, '--build', String(build)], { stdio: 'inherit' });
+};
+const publish = () => { for (const f of ['Gamma-screens.zip', 'Gamma-screens.zip.sig', 'Gamma-screens.json']) put(`${tmp}/out/${f}`, f); };
+const LISTEN = "window.heard=[];const was=window.gammaUpdateEvent;window.gammaUpdateEvent=e=>{heard.push(e);was?.(e)};";
+const heard = async (type) => { for (let i = 0; i < 40; i++) { const e = (await run('return window.heard')).find((x) => x.type === type); if (e) return e; await sleep(500); } throw new Error(`no "${type}" news: ` + JSON.stringify(await run('return window.heard'))); };
+const again = async () => { adb('shell', 'am', 'force-stop', APP); run = await open(...FROM); await sleep(2500); };
+const marker = () => run('return window.SCREENS ?? null');
+
+screens(1000001, (js) => appendFileSync(js, "\nwindow.SCREENS='new';\n"));
+const zip = readFileSync(`${tmp}/out/Gamma-screens.zip`), bad = Buffer.from(zip); bad[bad.length >> 1] ^= 1;
+publish(); writeFileSync(`${tmp}/bad.zip`, bad); put(`${tmp}/bad.zip`, 'Gamma-screens.zip');
+await again(); await run(LISTEN + 'GammaApp.check()');
+assert.match((await heard('error')).text, /not signed/); await again(); assert.equal(await marker(), null); ok('changed screens without a valid signature are refused');
+
+publish(); await run(LISTEN + 'GammaApp.check()'); assert.equal((await heard('screens')).text, '1000001');
+assert.equal(await run("return document.querySelector('.update-bar').textContent"), 'Gamma has new featuresLaterRefresh');
+await run('GammaApp.restart()'); await sleep(4000); run = await connect(); await sleep(2500);
+assert.equal(await marker(), 'new'); assert.equal(await run('return JSON.parse(GammaApp.info()).build'), 1000001);
+assert.equal(await run("return store.get('gamma.test')"), 'kept'); ok('signed screens install by themselves, and sign-ins are kept');
+await again(); await again(); await again(); await again(); assert.equal(await marker(), 'new'); ok('good screens stay after many starts');
+
+screens(1000002, (js) => writeFileSync(js, "window.SCREENS='broken';throw new Error('broken on purpose');"));
+publish(); await run(LISTEN + 'GammaApp.check()'); await heard('screens');
+for (let i = 0; i < 3; i++) { await again(); assert.equal(await marker(), 'broken'); }
+await again(); assert.equal(await marker(), null); assert.equal(await run("return document.getElementById('auth-screen').classList.contains('hidden')"), false);
+await run(LISTEN + 'GammaApp.check()'); await heard('none'); ok('broken screens are dropped after three starts and not downloaded again');
+
+const hint = JSON.parse(readFileSync(`${tmp}/out/Gamma-screens.json`)); writeFileSync(`${tmp}/hint.json`, JSON.stringify({ ...hint, versionCode: 99999, versionName: '9.9.9' }));
+put(`${tmp}/hint.json`, 'Gamma-screens.json'); put(process.argv[3], 'Gamma.apk');
+adb('shell', 'appops', 'set', APP, 'REQUEST_INSTALL_PACKAGES', 'allow');
+await again(); assert.equal(await run("return document.querySelector('.update-bar').textContent"), 'Gamma 9.9.9 is availableLaterUpdate');
+await run(LISTEN + "document.querySelector('.update-bar .btn-accent').click()");
+const version = () => /versionCode=(\d+)/.exec(adb('shell', 'dumpsys', 'package', APP))[1];
+let screen = '';
+for (let i = 0; i < 60 && version() !== '99999'; i++) {
+  await sleep(1500);
+  try { adb('shell', 'uiautomator', 'dump', '/data/local/tmp/ui.xml'); screen = adb('shell', 'cat', '/data/local/tmp/ui.xml'); } catch { continue; }
+  if (!/packageinstaller/.test(screen)) continue;
+  const b = /text="Update"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/i.exec(screen);
+  if (b) adb('shell', 'input', 'tap', String((+b[1] + +b[3]) >> 1), String((+b[2] + +b[4]) >> 1));
+}
+if (version() !== '99999') { console.log('DIAG', screen.slice(0, 4000), adb('logcat', '-d').split('\n').filter((l) => /PackageInstaller|gamma/i.test(l)).slice(-30).join('\n')); }
+assert.equal(version(), '99999'); ok('the Update button installs a newer app');
+await sleep(3000); run = await open(); await sleep(1500);
+assert.equal(await run("return store.get('gamma.test')"), 'kept'); ok('sign-ins survive the app update');
 console.log('\nThe Android app works'); process.exit(0);

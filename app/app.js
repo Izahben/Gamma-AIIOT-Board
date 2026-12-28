@@ -572,17 +572,43 @@ ROUTES.boards = (root) => {
   view.update = () => { if (!document.activeElement || document.activeElement.tagName !== 'INPUT') paint(); };
 };
 
+// Updates (Android app only). Screens arrive by themselves and start with the next launch; a new Android part needs a tap.
+const updates = { apk: '', screens: '', note: '' };
+function paintUpdateBar() {
+  document.querySelector('.update-bar')?.remove();
+  if (!updates.apk && !updates.screens) return;
+  const later = h('button', { class: 'btn btn-sm', type: 'button', onclick: () => document.querySelector('.update-bar').remove() }, 'Later');
+  const now = h('button', { class: 'btn btn-sm btn-accent', type: 'button', onclick: () => { if (updates.apk) window.GammaApp.install(); else window.GammaApp.restart(); } }, updates.apk ? 'Update' : 'Refresh');
+  document.body.append(h('div', { class: 'update-bar', role: 'status' }, h('span', { class: 'grow' }, updates.apk ? `Gamma ${updates.apk} is available` : 'Gamma has new features'), later, now));
+}
+window.gammaUpdateEvent = (e) => {
+  if (e.type === 'apk' || e.type === 'screens') { updates[e.type] = e.text; updates.note = ''; paintUpdateBar(); }
+  else { updates.note = e.text; if (route !== 'settings') toast(e.text); }
+  if (route === 'settings') view.update?.();
+};
+function updateCard() {
+  const info = JSON.parse(window.GammaApp.info());
+  const note = h('p', { class: 'status', role: 'status' });
+  const paint = () => { note.textContent = updates.apk ? `Gamma ${updates.apk} is available.` : updates.screens ? 'New features are ready. Refresh to use them.' : updates.note; };
+  paint();
+  return { paint, card: h('div', { class: 'card' }, h('p', {}, `Gamma ${info.version}`, h('span', { class: 'hint mono' }, info.build ? `  build ${info.build}` : '')),
+    h('p', { class: 'hint' }, 'New features arrive by themselves the next time you open the app.'),
+    h('button', { class: 'btn', type: 'button', onclick: () => { updates.note = 'Checking…'; paint(); window.GammaApp.check(); } }, 'Check for updates'), note) };
+}
+
 const APK_URL = 'https://github.com/Izahben/Gamma-AIIOT-Board/releases/latest/download/Gamma.apk';
 
 ROUTES.settings = (root) => {
   const live = h('b', {});
-  const paint = () => { live.textContent = app.live ? 'connected' : 'reconnecting…'; };
+  const up = window.GammaApp ? updateCard() : null;
+  const paint = () => { live.textContent = app.live ? 'connected' : 'reconnecting…'; up?.paint(); };
   paint();
   root.append(h('h1', {}, 'Settings'),
     h('h2', {}, 'Connection'), h('div', { class: 'card' }, h('p', {}, 'Live updates: ', live), h('p', { class: 'hint mono' }, backendBase().replace(/^https?:\/\//, ''))),
+    up && h('h2', {}, 'App version'), up?.card,
     window.GammaBoard ? null : h('h2', {}, 'Android app'),
     window.GammaBoard ? null : h('div', { class: 'card' }, h('p', {}, 'Install Gamma on your phone. It can also flash a board over a USB cable.'), h('p', {}, h('a', { class: 'btn btn-accent', href: APK_URL, rel: 'noopener' }, 'Download the APK'))),
-    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', {}, 'Gamma 1.1'), h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Chat history is kept with your board and deleted when you unlink it.')));
+    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Chat history is kept with your board and deleted when you unlink it.')));
   view.update = paint;
 };
 
@@ -746,6 +772,16 @@ async function enterApp() {
 }
 
 // ---------------------------------------------------------------- start
+// Tell the Android app these screens work, so it keeps them.
+if (window.GammaApp) {
+  const healthy = setInterval(() => {
+    if ($('auth-screen').classList.contains('hidden') && !$('view').childElementCount) return;
+    clearInterval(healthy); window.GammaApp.ready();
+  }, 500);
+  const { apk, screens } = JSON.parse(window.GammaApp.info());
+  Object.assign(updates, { apk, screens }); paintUpdateBar();
+}
+
 (async function start() {
   // Email confirmation links come back with tokens in the address. Drop them: sign-in stays manual.
   if (/access_token|error_description/.test(location.hash) || /[?&]code=/.test(location.search)) history.replaceState(null, '', location.pathname);

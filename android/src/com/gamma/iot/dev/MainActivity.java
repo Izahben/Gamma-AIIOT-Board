@@ -53,6 +53,7 @@ public final class MainActivity extends Activity {
     private ConnectivityManager connectivity;
     private WebView webView;
     private UsbBridge usbBridge;
+    private Updates updates;
 
     private final ConnectivityManager.NetworkCallback wifiMonitor = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -82,6 +83,9 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
 
+        updates = new Updates(this, event -> runOnUiThread(() -> {
+            if (webView != null) webView.evaluateJavascript("window.gammaUpdateEvent&&window.gammaUpdateEvent(" + event + ")", null);
+        }));
         webView = new WebView(this);
         webView.setBackgroundColor(0xff0f1117);
         webView.getSettings().setJavaScriptEnabled(true);
@@ -95,6 +99,7 @@ public final class MainActivity extends Activity {
             if (webView != null) webView.evaluateJavascript("window.gammaUsbEvent&&window.gammaUsbEvent(" + event + ")", null);
         }));
         webView.addJavascriptInterface(usbBridge, "GammaUsb");
+        webView.addJavascriptInterface(updates, "GammaApp");
         setContentView(webView);
 
         contentPolicy = buildPolicy(connectSources());
@@ -110,6 +115,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         dispatchNetworkEvent("online");
+        updates.checkIfDue();
     }
 
     @Override
@@ -123,11 +129,13 @@ public final class MainActivity extends Activity {
         connectivity.unregisterNetworkCallback(wifiMonitor);
         boardRequests.shutdownNow();
         usbBridge.destroy();
+        updates.close();
         WebView view = webView;
         webView = null;
         if (view != null) {
             view.removeJavascriptInterface("GammaBoard");
             view.removeJavascriptInterface("GammaUsb");
+            view.removeJavascriptInterface("GammaApp");
             setContentView(new android.widget.FrameLayout(this));
             view.destroy();
         }
@@ -158,7 +166,7 @@ public final class MainActivity extends Activity {
 
     private String connectSources() {
         StringBuilder sources = new StringBuilder("'self'");
-        try (InputStream input = getAssets().open("config.json")) {
+        try (InputStream input = updates.open("config.json")) {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             byte[] buffer = new byte[1024];
             int count;
@@ -210,13 +218,11 @@ public final class MainActivity extends Activity {
             String mime;
             if ("/index.html".equals(path)) {
                 mime = "text/html";
-            } else if (path.matches("/(app|usb|vendor/esptool)\\.js")) {
+            } else if (path.matches("/([a-z0-9_-]+|vendor/[a-z0-9_-]+)\\.js")) {
                 mime = "application/javascript";
-            } else if ("/app.css".equals(path)) {
+            } else if (path.matches("/[a-z0-9_-]+\\.css")) {
                 mime = "text/css";
-            } else if ("/config.json".equals(path)) {
-                mime = "application/json";
-            } else if ("/firmware/manifest.json".equals(path)) {
+            } else if (path.matches("/([a-z0-9_-]+|firmware/manifest)\\.json")) {
                 mime = "application/json";
             } else if (path.matches("/firmware/[a-z0-9_]+\\.bin")) {
                 mime = "application/octet-stream";
@@ -226,7 +232,7 @@ public final class MainActivity extends Activity {
                 return missingAsset();
             }
             try {
-                InputStream asset = getAssets().open(path.substring(1));
+                InputStream asset = updates.open(path.substring(1));
                 return new WebResourceResponse(mime, mime.startsWith("font/") || mime.endsWith("octet-stream") ? null : "UTF-8",
                         200, "OK", Collections.singletonMap("Content-Security-Policy", contentPolicy), asset);
             } catch (IOException missing) {

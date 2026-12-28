@@ -39,7 +39,16 @@ Try it without a board: `npm run dev`, then `node tools/sim-board.js http://loca
 GitHub builds and publishes it on every push to `main` (`.github/workflows/build.yml`). Android only installs an update
 signed with the same key, so add your signing key once, under *Settings → Secrets and variables → Actions*:
 `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` (key alias `gamma`). Keep a backup of the key.
-For a new version raise `versionCode` and `versionName` in `android/AndroidManifest.xml`.
+
+**How installed apps stay current**
+
+- *Screens* (everything in `app/`): every push to `main` publishes `Gamma-screens.zip` with a signature made with the
+  same key. Installed apps check when opened (at most hourly), verify it, and use it from the next start or when the
+  user taps Refresh. Screens that fail to start three times are dropped. Nothing to do on your side.
+- *The Android part* (`android/`): raise `versionCode` and `versionName` in `android/AndroidManifest.xml`. Apps then
+  show "Gamma x.y.z is available" with an Update button; Android asks the user to confirm.
+- If new screens call something new in the Java code, raise `NATIVE_LEVEL` in `Updates.java` and `MIN_NATIVE` in
+  `scripts/build_screens.py` together, so older apps wait for the new APK.
 
 ## Firmware
 

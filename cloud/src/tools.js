@@ -14,14 +14,14 @@ const fn = (name, description, properties = {}, required = []) => ({
 export const TOOL_DEFS = [
   fn('list_devices', 'List the devices configured on the board and their current state.'),
   fn('set_device', 'Turn an LED or relay on or off. Use the exact device name from the device list.',
-    { name: { type: 'string' }, on: { type: 'boolean' } }, ['name', 'on']),
+    { name: { type: 'string', description: 'Exact device name from the device list' }, on: { type: 'boolean', description: 'true for on, false for off' } }, ['name', 'on']),
   fn('set_servo', 'Move a servo motor to an angle from 0 to 180 degrees. Use the exact device name.',
-    { name: { type: 'string' }, angle: { type: 'integer', minimum: 0, maximum: 180 } }, ['name', 'angle']),
+    { name: { type: 'string', description: 'Exact device name from the device list' }, angle: { type: 'integer', description: 'Whole degrees, 0 to 180', minimum: 0, maximum: 180 } }, ['name', 'angle']),
   fn('get_battery', 'Measure the board battery. Returns a status, the voltage and an estimated percentage when the reading is trustworthy.'),
   fn('get_temperature', 'Take a reading now from the temperature sensor wired to the board: the real temperature where the board is, plus humidity and air pressure when the sensor has them.'),
   fn('get_board_status', 'Get the health and setup of the Gamma board and its link to the server: online, last seen, firmware, Wi-Fi signal, uptime, free memory, screen, pins, devices with their pins and button rules, and the temperature sensor.'),
   fn('get_weather', 'Get the current outdoor weather for a named place, from the internet, not from the board. Pass "City, Region, Country", for example "Washington, District of Columbia, United States".',
-    { location: { type: 'string' } }, ['location']),
+    { location: { type: 'string', description: 'City, Region, Country' } }, ['location']),
 ];
 
 export const brief = (d) => ({ name: d.name, type: d.type, ...(d.type === 'servo' ? { angle: d.angle } : d.type === 'button' || d.type === 'switch' ? { pressed: d.on } : { on: d.on }) });

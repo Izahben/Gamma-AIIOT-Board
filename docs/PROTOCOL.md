@@ -14,7 +14,7 @@ secret), close, and connect again as below.
 Open `wss://HOST/v1/board/ws` with the header `X-Gamma-Board: <id>`. Send within 10 seconds:
 
 ```
-→ {"t":"hello","id":"…","secret":"…","fw":"gamma-1.0.0","state":{…full state…}}
+→ {"t":"hello","id":"…","secret":"…","fw":"gamma-1.2.0","state":{…full state…}}
 ← {"t":"welcome","paired":false,"name":"Gamma","time":1767000000000}
 ```
 
@@ -60,10 +60,10 @@ already used) and answer `ok:false` with a plain-English reason, which the app s
 ### State
 
 ```json
-{ "info": {"fw":"gamma-1.0.0","chip":"ESP32-S3","flashMB":16,"ssid":"Home","ip":"192.168.1.20","heap":200000,"uptime":42},
+{ "info": {"fw":"gamma-1.2.0","chip":"ESP32-S3","flashMB":16,"ssid":"Home","ip":"192.168.1.20","heap":200000,"uptime":42},
   "devices": [{"gpio":12,"name":"Beta","type":"led","on":false}, {"gpio":13,"name":"Arm","type":"servo","on":false,"angle":90}],
   "blocked": {"26":"is used by the flash chip"},
-  "pins": {"mic_sck":4,"mic_ws":5,"mic_sd":6,"amp_bclk":7,"amp_lrc":8,"amp_din":9,"oled_sda":10,"oled_scl":11,"batt_adc":1},
+  "pins": {"mic_sck":5,"mic_ws":4,"mic_sd":6,"amp_bclk":15,"amp_lrc":16,"amp_din":7,"oled_sda":41,"oled_scl":42,"batt_adc":1},
   "hw": {"batteryFitted":true,"batteryRatio":2},
   "climate": {"name":"Room","ok":true,"chip":"BME280","tempC":28.4,"humidity":61,"pressure":1008.2} }
 ```

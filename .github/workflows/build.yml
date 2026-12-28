@@ -33,6 +33,7 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
+    env: { GAMMA_BUILD: '${{ github.run_number }}' }      # tells an installed app which screens are newer
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v4
@@ -46,12 +47,15 @@ jobs:
         run: |
           [ -n "$ANDROID_KEYSTORE_BASE64" ] || { unset ANDROID_KEYSTORE_BASE64; echo "::warning::No signing key set: this APK cannot be updated in place later. See docs/SETUP.md."; }
           python3 scripts/build_android.py
+          python3 scripts/build_screens.py
           unzip -l .build/android/Gamma.apk | grep -E 'assets/|classes.dex'
           for f in index.html app.js usb.js app.css config.json vendor/esptool.js firmware/manifest.json firmware/gamma.bin; do unzip -l .build/android/Gamma.apk | grep -q "assets/$f" || { echo "::error::$f is missing from the APK"; exit 1; }; done
       - uses: actions/upload-artifact@v4
         with: { name: Gamma-apk, path: .build/android/Gamma.apk }
+      - uses: actions/upload-artifact@v4
+        with: { name: Gamma-screens, path: .build/screens/ }
       # The same app, marked debuggable so the test below can look inside it. Never published.
-      - run: python3 scripts/build_android.py --debuggable
+      - run: python3 scripts/build_android.py --debuggable && python3 scripts/build_android.py --debuggable --version-code 99999
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci
@@ -68,7 +72,7 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
-          script: node cloud/tools/android-check.mjs .build/android/Gamma-test.apk
+          script: node cloud/tools/android-check.mjs .build/android/Gamma-test.apk .build/android/Gamma-newer.apk
 
   release:
     needs: [server, firmware, android, live-check]
@@ -79,6 +83,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with: { name: Gamma-apk }
+      - uses: actions/download-artifact@v4
+        with: { name: Gamma-screens }
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,8 +93,13 @@ jobs:
           version=$(sed -n 's/.*versionName="\([^"]*\)".*/\1/p' android/AndroidManifest.xml)
           cp app/firmware/gamma.bin "gamma-firmware-$version.bin"
           notes="Install **Gamma.apk** on Android 7 or newer, or use Gamma in the browser. The app contains the firmware and flashes the board over USB."
-          gh release view "v$version" > /dev/null 2>&1 || gh release create "v$version" --title "Gamma $version" --notes "$notes" --target "$GITHUB_SHA"
-          gh release upload "v$version" Gamma.apk "gamma-firmware-$version.bin" --clobber
+          files="Gamma.apk gamma-firmware-$version.bin Gamma-screens.zip Gamma-screens.zip.sig"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            gh release upload "v$version" $files --clobber
+            gh release upload "v$version" Gamma-screens.json --clobber      # last: this is what installed apps look at first
+          else
+            gh release create "v$version" $files Gamma-screens.json --title "Gamma $version" --notes "$notes" --target "$GITHUB_SHA"
+          fi
 
   live-check:
     needs: server

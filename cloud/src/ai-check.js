@@ -14,7 +14,7 @@ const QUESTIONS = [
 async function one(p, q) {
   const t0 = Date.now();
   const messages = [{ role: 'system', content: systemPrompt(BOARD) }, { role: 'user', content: q.ask }];
-  const fail = (error) => ({ asked: q.ask, ok: false, ms: Date.now() - t0, error: String(error).slice(0, 200) });
+  const fail = (error) => ({ asked: q.ask, ok: false, ms: Date.now() - t0, error: String(error).slice(0, 900) });
   const first = await p.run({ messages, tools: TOOL_DEFS, temperature: 0.3 });
   if (!first.message) return fail(first.error);
   const call = first.message.tool_calls?.[0];

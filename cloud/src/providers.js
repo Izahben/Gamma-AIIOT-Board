@@ -38,7 +38,7 @@ function workersAi(ai, model) {
     let timer;
     try {
       const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('timed out')), TIMEOUT); });
-      const message = normalizeWorkersAi(await Promise.race([ai.run(model, { ...body, max_tokens: 1200 }), late]));
+      const message = normalizeWorkersAi(await Promise.race([ai.run(model, { ...body, messages: body.messages.map((m) => ({ ...m, content: m.content ?? '' })), max_tokens: 1200 }), late]));
       return message ? { message } : { error: 'empty answer' };
     } catch (err) { return { error: err.message, retryMs: 30_000 }; } finally { clearTimeout(timer); }
   } };

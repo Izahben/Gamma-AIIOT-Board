@@ -1,19 +1,19 @@
 {
   "name": "Gamma",
-  "version": "gamma-1.1.0",
+  "version": "gamma-1.2.0",
   "chip": "ESP32-S3",
   "parts": [
     {
       "file": "bootloader.bin",
       "offset": 0,
       "size": 20224,
-      "sha256": "af4915c6a7cd37049ca0ef20bb9631287779f474acab61f0eedbb7dabd9a85cb"
+      "sha256": "d9263d09dd8c95efe3761bd53613848f3a7f05824720f71c8a44b8cdfec788e3"
     },
     {
       "file": "partitions.bin",
       "offset": 32768,
       "size": 3072,
-      "sha256": "0a8b5720e7b77ff11f1462458c3a509dee79224e5279898f26d6a2e3ae0517b7"
+      "sha256": "cff82ce08c7a004092abe16eaad155de722d10c569c835943f2ca3f527d68450"
     },
     {
       "file": "boot_app0.bin",
@@ -24,8 +24,8 @@
     {
       "file": "gamma.bin",
       "offset": 65536,
-      "size": 1426400,
-      "sha256": "14723ebb47da68ac28ed5febccb23adbeaa0348bfb381d60710c4c9ed784b249"
+      "size": 1431584,
+      "sha256": "d6883cd89b1b750d1410eadd2f425469f352059b3248994961f2413115556f05"
     }
   ]
 }
