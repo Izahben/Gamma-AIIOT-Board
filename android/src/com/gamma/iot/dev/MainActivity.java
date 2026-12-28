@@ -202,7 +202,6 @@ public final class MainActivity extends Activity {
             Uri url = request.getUrl();
             String path = url.getPath();
             // Sign-in and the Gamma server go out to the internet as normal. Everything else stays blocked.
-            if ("https".equals(url.getScheme()) && onlineHosts.contains(url.getAuthority())) return null;
             if (!dashboardOrigin(url) || !"GET".equals(request.getMethod()) || path == null) {
                 return missingAsset();
             }
