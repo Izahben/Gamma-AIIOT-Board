@@ -12,17 +12,20 @@ const cleanText = (t) => String(t ?? '').replace(/<think>[\s\S]*?(<\/think>|$)/g
 const MAX_ROUNDS = 5;
 const HISTORY = 12;
 
-export function systemPrompt({ online, devices }) {
+export function systemPrompt({ online, devices, climate = null }) {
   return `You are Gamma, the assistant built into the Gamma AI + IoT board. You talk with the owner through a phone app and through the board itself (microphone and speaker), so keep answers short and plain: usually one or two sentences, no markdown, no lists.
 You can act on the board only through your tools.
 Rules:
 - Use only device names from the device list. If a request does not clearly match one, ask which device they mean. Never guess a name.
 - Never say an action worked unless the tool result has ok:true. If a tool returns an error, tell the user plainly.
 - For battery questions always call get_battery. If its status is not "ok", explain what its message says and do not invent a percentage. Percentages are estimates.
+- For the temperature, humidity or air pressure here, in the room, or by the sensor's name, always call get_temperature. Never estimate it, never reuse an earlier reading and never use the weather instead. If it returns an error, say so and give no number.
+- For questions about the board, its connection, pins, setup or a problem with it, call get_board_status and answer from that.
 - For weather questions call get_weather with "City, Region, Country".
 - For anything else (science, maths, business, finance, general questions) answer from your own knowledge, and say so when you are unsure.
 - The board is currently ${online ? 'ONLINE' : 'OFFLINE'}.
-Devices now: ${JSON.stringify(devices.map(brief))}`;
+Devices now: ${JSON.stringify(devices.map(brief))}
+Temperature sensor: ${climate ? JSON.stringify(climate.name) : 'none set up'}`;
 }
 
 export function createAgent({ db, hub, svc, providers, fetchImpl = fetch, now = () => Date.now(), log = () => {} }) {
@@ -56,7 +59,7 @@ export function createAgent({ db, hub, svc, providers, fetchImpl = fetch, now = 
     const devices = state?.devices ?? [];
     const past = history.all(board.id, HISTORY).reverse();
     const messages = [
-      { role: 'system', content: systemPrompt({ online: hub.isOnline(board.id), devices }) },
+      { role: 'system', content: systemPrompt({ online: hub.isOnline(board.id), devices, climate: state?.climate }) },
       ...past,
       { role: 'user', content: text },
     ];

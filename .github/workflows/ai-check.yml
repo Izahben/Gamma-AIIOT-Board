@@ -1,0 +1,24 @@
+# Asks the live AI models to use Gamma's tools. Run by hand: Actions > AI check > Run workflow.
+name: AI check
+on:
+  workflow_dispatch:
+    inputs:
+      address: { description: 'Gamma address (empty = app/config.json)', required: false, default: '' }
+permissions: { contents: read }
+jobs:
+  ask:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - env:
+          ADDRESS: ${{ inputs.address }}
+        run: |
+          base="${ADDRESS:-$(python3 -c 'import json; print(json.load(open("app/config.json"))["backendUrl"])')}"
+          for i in $(seq 1 30); do
+            code=$(curl -s -m 90 -o out.json -w '%{http_code}' "$base/v1/ai-check") || true
+            echo "$base answered $code"
+            [ "$code" = 200 ] || [ "$code" = 429 ] && break
+            sleep 15
+          done
+          python3 -m json.tool out.json
+          python3 -c 'import json,sys; sys.exit(0 if any(m["ok"] for m in json.load(open("out.json")).get("models",[])) else 1)'

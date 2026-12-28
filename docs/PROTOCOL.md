@@ -50,7 +50,9 @@ treats the board as offline. When not linked, send `{"t":"code"}` and show the c
 | `toggle` | `{gpio}` or `{gpio,state:0|1}` | full state |
 | `servo` | `{gpio,angle}` 0–180 | `{gpio,angle}` |
 | `pins` | `{pins:{key:gpio|null,…},hw?:{batteryFitted,batteryRatio}}` | full state |
-| `sensors` | – | `{battery:{…}}` below |
+| `climate` | `{name,sda,scl}`: BMP280/BME280; `null` pins = the screen's wires. Refuse when no sensor answers | full state |
+| `climate_off` | – | full state |
+| `sensors` | – | `{battery:{…},climate:…}` measured now, see below |
 
 The board must **validate everything itself** (pin exists on the S3, is not flash/PSRAM/USB/console, is not
 already used) and answer `ok:false` with a plain-English reason, which the app shows.
@@ -62,7 +64,8 @@ already used) and answer `ok:false` with a plain-English reason, which the app s
   "devices": [{"gpio":12,"name":"Beta","type":"led","on":false}, {"gpio":13,"name":"Arm","type":"servo","on":false,"angle":90}],
   "blocked": {"26":"is used by the flash chip"},
   "pins": {"mic_sck":4,"mic_ws":5,"mic_sd":6,"amp_bclk":7,"amp_lrc":8,"amp_din":9,"oled_sda":10,"oled_scl":11,"batt_adc":1},
-  "hw": {"batteryFitted":true,"batteryRatio":2} }
+  "hw": {"batteryFitted":true,"batteryRatio":2},
+  "climate": {"name":"Room","ok":true,"chip":"BME280","tempC":28.4,"humidity":61,"pressure":1008.2} }
 ```
 
 ### Battery readings (`sensors`)

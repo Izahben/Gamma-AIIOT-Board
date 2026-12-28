@@ -217,3 +217,46 @@ test('battery maths, log redaction and Workers AI answer formats', () => {
   assert.equal(normalizeWorkersAi({ response: '', tool_calls: [{ name: 'f', arguments: { x: 1 } }] }).tool_calls[0].function.arguments, '{"x":1}');
   assert.equal(normalizeWorkersAi({}), null);
 });
+
+test('AI check: reports which models use the tools correctly, and is limited', async (t) => {
+  const good = (b) => { const servo = /arm/i.test(b.messages[1].content); return lastRole(b) === 'tool' ? text(servo ? 'Moved to 45.' : 'It is 28.4 degrees.') : servo ? toolCall('set_servo', { name: 'Arm', angle: 45 }) : toolCall('get_temperature', {}); };
+  const s = await startServer({ ai: { good, chatty: () => text('About 25 degrees!'), down: () => ({ status: 500 }) } }); t.after(() => s.close());
+  const r = await s.call('GET', '/v1/ai-check');
+  assert.deepEqual(r.json.models.map((m) => m.ok), [true, false, false]);
+  assert.ok(!JSON.stringify(r.json).includes('top-secret-key'));
+  for (let i = 0; i < 3; i++) await s.call('GET', '/v1/ai-check');
+  assert.equal((await s.call('GET', '/v1/ai-check')).status, 429);
+});
+
+test('temperature sensor: set up, read live by the AI, and never invented', async (t) => {
+  const s = await startServer({ ai: { one: scripted('get_temperature', {}, 'ok') } }); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A, LED);
+  const post = (p, b, tok = TOKEN_A) => s.call('POST', `/v1/boards/${id}/${p}`, tok, b);
+  await chat(s, id, 'temperature?'); assert.match(toolResult(s.log.one).error, /No temperature sensor/);
+  const plugged = board.plugged; board.plugged = null;
+  assert.match((await post('sensor', { name: 'Room' })).json.error, /No BMP280 or BME280 answered/);
+  board.plugged = plugged;
+  assert.equal((await post('sensor', { name: 'Room' }, TOKEN_B)).status, 404);
+  assert.equal((await post('sensor', { name: 'Room', sda: 17 })).status, 400);
+  assert.match((await post('sensor', { name: 'beta' })).json.error, /already used/);
+  assert.match((await post('sensor', { name: 'Room', sda: 12, scl: 17 })).json.error, /Beta/);
+  const ok = await post('sensor', { name: 'Room', sda: 17, scl: 18 });
+  assert.deepEqual(ok.json.climate, { name: 'Room', ok: true, chip: 'BME280', tempC: 28.4, humidity: 61, pressure: 1008.2 });
+  assert.match((await post('devices', { gpio: 17, name: 'X', type: 'led' })).json.error, /used by the board itself/);
+  assert.match((await post('devices', { gpio: 21, name: 'room', type: 'led' })).json.error, /already used/);
+
+  board.plugged = { chip: 'BMP280', tempC: 31.5, pressure: 1007 };          // changed since the last state: the AI must get this one
+  await chat(s, id, 'temperature?');
+  const r = toolResult(s.log.one); assert.equal(r.temperature_c, 31.5); assert.equal(r.temperature_f, 88.7); assert.match(r.humidity_percent, /does not measure/);
+  board.plugged = null; await chat(s, id, 'temperature?');
+  assert.match(toolResult(s.log.one).error, /not answering/); assert.ok(!/\d\d\.\d/.test(JSON.stringify(toolResult(s.log.one))));
+  assert.equal((await post('sensor/remove', {})).json.climate, null); board.close();
+});
+
+test('board status: the AI sees the real setup', async (t) => {
+  const s = await startServer({ ai: { one: scripted('get_board_status', {}, 'ok') } }); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A, (b) => { LED(b); b.devices.push({ gpio: 14, name: 'Door', type: 'button', on: false, action: 'toggle', target: 12 }); });
+  await chat(s, id, 'is everything ok?'); const r = toolResult(s.log.one);
+  assert.equal(r.online, true); assert.equal(r.hardware_pins.oled_sda, 10); assert.equal(r.devices[1].controls, 'Beta'); assert.equal(r.temperature_sensor, 'none set up');
+  assert.ok(!/ssid|192\.168/.test(JSON.stringify(r)), 'network name and address are not sent to the AI'); board.close();
+});

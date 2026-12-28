@@ -1,6 +1,7 @@
 #include "cloud.h"
 #include <WebSocketsClient.h>
 #include <WiFi.h>
+#include "climate.h"
 #include "config.h"
 #include "device_store.h"
 #include "display.h"
@@ -68,9 +69,16 @@ static void command(JsonDocument& msg) {
     data["gpio"] = gpio; data["angle"] = angle; full = false;
   } else if (op == "pins") {
     err = settings.setPins(a["pins"], a["hw"]);
-    if (!err.length()) display::begin();
+    if (!err.length()) { display::begin(); climate::begin(); }
   } else if (op == "sensors") {
-    battery(data["battery"].to<JsonObject>()); full = false;
+    battery(data["battery"].to<JsonObject>());
+    climate::readNow();
+    climate::toJson(data);
+    full = false;
+  } else if (op == "climate") {
+    err = climate::set(a["name"] | "", a["sda"] | -1, a["scl"] | -1);
+  } else if (op == "climate_off") {
+    climate::remove();
   } else {
     err = "Unknown command " + op;
   }

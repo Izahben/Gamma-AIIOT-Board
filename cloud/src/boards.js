@@ -8,7 +8,7 @@ const int = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 // Keep only fields we know about, so a buggy or hostile board cannot store junk.
 // What a push button or switch does to its target device when it changes.
 export const ACTIONS = ['none', 'toggle', 'on', 'off', 'follow'];
-export const PIN_KEYS = ['mic_sck', 'mic_ws', 'mic_sd', 'amp_bclk', 'amp_lrc', 'amp_din', 'oled_sda', 'oled_scl', 'batt_adc'];
+export const PIN_KEYS = ['mic_sck', 'mic_ws', 'mic_sd', 'amp_bclk', 'amp_lrc', 'amp_din', 'oled_sda', 'oled_scl', 'batt_adc', 'sensor_sda', 'sensor_scl'];
 
 export function sanitizeState(raw) {
   if (!raw || !Array.isArray(raw.devices) || raw.devices.length > 64) return null;
@@ -26,7 +26,8 @@ export function sanitizeState(raw) {
   const i = raw.info && typeof raw.info === 'object' ? raw.info : {};
   const str = (v, n = 40) => (typeof v === 'string' ? v.slice(0, n) : undefined);
   const num = (v) => (Number.isFinite(v) ? v : undefined);
-  const info = { fw: str(i.fw), chip: str(i.chip), flashMB: num(i.flashMB), ssid: str(i.ssid), ip: str(i.ip, 45), heap: num(i.heap), uptime: num(i.uptime) };
+  const info = { fw: str(i.fw), chip: str(i.chip), flashMB: num(i.flashMB), ssid: str(i.ssid), ip: str(i.ip, 45), heap: num(i.heap), uptime: num(i.uptime), rssi: num(i.rssi),
+    screen: typeof i.screen === 'boolean' ? i.screen : undefined };
   for (const k of Object.keys(info)) if (info[k] === undefined) delete info[k];
   const blocked = {};
   if (raw.blocked && typeof raw.blocked === 'object') {
@@ -41,7 +42,16 @@ export function sanitizeState(raw) {
     if (typeof raw.hw.batteryFitted === 'boolean') hw.batteryFitted = raw.hw.batteryFitted;
     if (Number.isFinite(raw.hw.batteryRatio) && raw.hw.batteryRatio >= 1 && raw.hw.batteryRatio <= 10) hw.batteryRatio = raw.hw.batteryRatio;
   }
-  return { info, devices, blocked, pins, hw };
+  return { info, devices, blocked, pins, hw, climate: sanitizeClimate(raw.climate) };
+}
+
+// The temperature sensor: null when none is set up, ok:false when it does not answer.
+export function sanitizeClimate(c) {
+  if (!c || typeof c !== 'object' || typeof c.name !== 'string' || !c.name || c.name.length > 40) return null;
+  const within = (v, lo, hi) => Number.isFinite(v) && v >= lo && v <= hi;
+  if (c.ok !== true || !within(c.tempC, -40, 85)) return { name: c.name, ok: false };
+  return { name: c.name, ok: true, chip: c.chip === 'BME280' ? 'BME280' : 'BMP280', tempC: c.tempC,
+    ...(within(c.humidity, 0, 100) ? { humidity: c.humidity } : {}), ...(within(c.pressure, 200, 1200) ? { pressure: c.pressure } : {}) };
 }
 
 export function createBoardService({ db, hub, now = () => Date.now() }) {

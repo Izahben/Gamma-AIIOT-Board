@@ -315,7 +315,7 @@ ROUTES.ask = (root) => {
   const paint = () => {
     thread.replaceChildren(...app.messages.map(bubble));
     if (!app.messages.length) thread.append(h('div', { class: 'empty' }, h('p', {}, 'Say hello, or try one of these:'),
-      h('div', { class: 'suggest' }, ...['List my devices', 'Turn on my lights', 'What is the battery level?', 'What is the weather in Washington DC?']
+      h('div', { class: 'suggest' }, ...['List my devices', 'Turn on my lights', 'What is the temperature in here?', 'What is the battery level?', 'What is the weather in Washington DC?']
         .map((t) => h('button', { type: 'button', onclick: () => { input.value = t; form.requestSubmit(); } }, t)))));
     scroll();
   };
@@ -390,12 +390,22 @@ function deviceCard(d, online) {
     d.type === 'servo' ? control : status, err);
 }
 
+function climateCard(c, online) {
+  const live = online && c.ok;
+  return h('div', { class: 'card thing' },
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('div', { class: 'name' }, c.name), h('div', { class: 'meta' }, `TEMPERATURE${c.chip ? ` · ${c.chip}` : ''}`)),
+      h('span', { class: 'reading' }, c.ok ? `${c.tempC.toFixed(1)} °C` : '--')),
+    h('span', { class: 'meta' }, !c.ok ? 'Sensor not answering. Check its wiring.' : [c.humidity === undefined ? null : `Humidity ${Math.round(c.humidity)} %`, c.pressure ? `${Math.round(c.pressure)} hPa` : null, live ? null : 'last known'].filter(Boolean).join(' · ')));
+}
+
 ROUTES.things = (root) => {
   if (!selected()) return root.append(h('h1', {}, 'Things'), noBoard('see and control your devices'));
   const list = h('div', { class: 'grid' });
   const paint = () => {
     const ds = app.state?.devices ?? [];
-    list.replaceChildren(...(ds.length ? ds.map((d) => deviceCard(d, selected()?.online)) : [h('div', { class: 'card empty', style: 'grid-column:1/-1' },
+    const c = app.state?.climate;
+    const cards = [...(c ? [climateCard(c, selected()?.online)] : []), ...ds.map((d) => deviceCard(d, selected()?.online))];
+    list.replaceChildren(...(cards.length ? cards : [h('div', { class: 'card empty', style: 'grid-column:1/-1' },
       h('p', {}, 'No devices yet.'), h('a', { class: 'btn btn-accent', href: '#configure' }, 'Add a device'))]));
   };
   root.append(h('h1', {}, 'Things'), h('p', { class: 'muted', style: 'margin-bottom:12px' }, `On ${selected().name}`), ...[offlineBanner(), list].filter(Boolean));
@@ -464,6 +474,41 @@ ROUTES.configure = (root) => {
     }) : [h('p', { class: 'hint' }, 'No devices yet.')]));
   };
   root.append(h('h2', {}, 'Your devices'), devList); paintDevices();
+
+  // temperature sensor
+  const cName = h('input', { id: 'env-name', maxlength: '23', placeholder: 'Room', autocomplete: 'off', required: true });
+  const cWires = h('select', { id: 'env-wires' }, h('option', { value: 'screen' }, 'Same two wires as the screen'), h('option', { value: 'own' }, 'Its own pins'));
+  const cSda = h('input', { id: 'env-sda', type: 'number', min: '0', max: '48', inputmode: 'numeric' });
+  const cScl = h('input', { id: 'env-scl', type: 'number', min: '0', max: '48', inputmode: 'numeric' });
+  const cPins = h('div', { class: 'pins' }, h('div', { class: 'field' }, h('label', { for: 'env-sda' }, 'SDA pin'), cSda), h('div', { class: 'field' }, h('label', { for: 'env-scl' }, 'SCL pin'), cScl));
+  const cStatus = h('p', { class: 'status', role: 'status' });
+  const cSave = h('button', { class: 'btn btn-accent', type: 'submit' }, 'Save sensor');
+  const cOff = h('button', { class: 'btn btn-danger', type: 'button' }, 'Remove');
+  const paintClimate = () => {
+    const c = app.state?.climate, p = app.state?.pins ?? {};
+    cName.value = c?.name ?? '';
+    cWires.value = p.sensor_sda == null ? 'screen' : 'own';
+    cSda.value = p.sensor_sda ?? ''; cScl.value = p.sensor_scl ?? '';
+    cPins.classList.toggle('hidden', cWires.value === 'screen'); cOff.classList.toggle('hidden', !c);
+  };
+  cWires.addEventListener('change', () => cPins.classList.toggle('hidden', cWires.value === 'screen'));
+  cOff.addEventListener('click', () => run(cOff, cStatus, async () => { app.state = await call('POST', boardPath('/sensor/remove'), {}); paintClimate(); }, 'Removed.'));
+  root.append(h('h2', {}, 'Temperature sensor'), h('form', { class: 'card', onsubmit: async (e) => {
+    e.preventDefault();
+    const own = cWires.value === 'own';
+    if (own && (cSda.value === '' || cScl.value === '')) { cStatus.className = 'status bad'; cStatus.textContent = 'Enter both the SDA and SCL pins.'; return; }
+    await run(cSave, cStatus, async () => {
+      app.state = await call('POST', boardPath('/sensor'), { name: cName.value.trim(), ...(own ? { sda: Number(cSda.value), scl: Number(cScl.value) } : {}) });
+      paintClimate();
+      const c = app.state.climate;
+      toast(`${c.chip} found: ${c.tempC.toFixed(1)} °C`);
+    }, 'Saved. It now appears in Things.');
+  } },
+    h('p', { class: 'hint' }, 'One BMP280 or BME280 on I2C. Power it from 3.3 V. The board checks that the sensor answers before saving.'),
+    h('div', { class: 'field' }, h('label', { for: 'env-name' }, 'Name (the AI uses this name)'), cName),
+    h('div', { class: 'field' }, h('label', { for: 'env-wires' }, 'Connected to'), cWires), cPins,
+    h('div', { class: 'row' }, cSave, cOff), cStatus));
+  paintClimate();
 
   // hardware pins
   const inputs = {};
@@ -537,7 +582,7 @@ ROUTES.settings = (root) => {
     h('h2', {}, 'Connection'), h('div', { class: 'card' }, h('p', {}, 'Live updates: ', live), h('p', { class: 'hint mono' }, backendBase().replace(/^https?:\/\//, ''))),
     window.GammaBoard ? null : h('h2', {}, 'Android app'),
     window.GammaBoard ? null : h('div', { class: 'card' }, h('p', {}, 'Install Gamma on your phone. It can also flash a board over a USB cable.'), h('p', {}, h('a', { class: 'btn btn-accent', href: APK_URL, rel: 'noopener' }, 'Download the APK'))),
-    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', {}, 'Gamma 1.0.1'), h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Chat history is kept with your board and deleted when you unlink it.')));
+    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', {}, 'Gamma 1.1'), h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Chat history is kept with your board and deleted when you unlink it.')));
   view.update = paint;
 };
 

@@ -7,6 +7,7 @@ import { createBoardService, PIN_KEYS, ACTIONS } from './boards.js';
 import { createAgent, AgentUnavailable } from './agent.js';
 import { supabaseVerifier, AuthUnavailable } from './auth.js';
 import { buildProviders } from './providers.js';
+import { aiCheck } from './ai-check.js';
 import config from '../../app/config.json';
 import * as pairing from './pairing.js';
 
@@ -37,7 +38,8 @@ export class GammaHub extends DurableObject {
     this.hub = new Hub(ctx);
     this.svc = createBoardService({ db, hub: this.hub });
     this.allow = createLimiter(db);
-    this.agent = createAgent({ db, hub: this.hub, svc: this.svc, providers: buildProviders(env), log: (m) => console.warn(m) });
+    this.providers = buildProviders(env);
+    this.agent = createAgent({ db, hub: this.hub, svc: this.svc, providers: this.providers, log: (m) => console.warn(m) });
     this.verify = supabaseVerifier({ url: String(env.SUPABASE_URL || config.projectUrl).replace(/\/$/, ''), key: env.SUPABASE_PUBLISHABLE_KEY || config.publishableKey });
     this.codeTtl = Number(env.CODE_TTL_SECONDS || 600) * 1000;
     // Answered without waking the object.
@@ -84,6 +86,10 @@ export class GammaHub extends DurableObject {
   }
 
   async route(req, url) {
+    if (req.method === 'GET' && url.pathname === '/v1/ai-check') {        // public, so few runs for everyone together
+      if (!this.allow('aicheck', 4, HOUR)) throw new Fail(429, 'The AI check ran recently. Try again later.');
+      return { models: await aiCheck(this.providers) };
+    }
     const token = /^Bearer (.+)$/.exec(req.headers.get('Authorization') ?? '')?.[1];
     const user = token ? await this.verify(token) : null;
     if (!user) throw new Fail(401, 'Sign in to Gamma first.');
@@ -133,6 +139,22 @@ export class GammaHub extends DurableObject {
         if (!isPin(gpio) || !isInt(angle, 0, 180)) throw bad();
         return this.svc.command(b.id, 'servo', { gpio, angle });
       }
+      case 'POST boards/:id/sensor': {
+        const { name, sda = null, scl = null } = await readBody(req, ['name'], ['sda', 'scl']);
+        if (typeof name !== 'string' || !NAME.test(name.trim())) throw bad('Use 1-23 letters, digits, spaces, _ or - for the name.');
+        if ([sda, scl].some((v) => v !== null && !isPin(v)) || (sda === null) !== (scl === null)) throw bad('Set both SDA and SCL, or neither.');
+        if (sda !== null && sda === scl) throw bad('SDA and SCL must be two different pins.');
+        const devices = this.svc.getState(b.id)?.devices ?? [];
+        if (devices.some((d) => d.name.toLowerCase() === name.trim().toLowerCase())) throw bad(`Name '${name.trim()}' is already used`);
+        const taken = devices.find((d) => sda !== null && (d.gpio === sda || d.gpio === scl));
+        if (taken) throw bad(`GPIO ${taken.gpio} is already used by the device "${taken.name}".`);
+        await this.svc.command(b.id, 'climate', { name: name.trim(), sda, scl });
+        return this.stateOf(b);
+      }
+      case 'POST boards/:id/sensor/remove':
+        await readBody(req, []);
+        await this.svc.command(b.id, 'climate_off', {});
+        return this.stateOf(b);
       case 'POST boards/:id/pins': return this.setPins(b, await readBody(req, ['pins'], ['hw']));
       case 'GET boards/:id/messages': {
         const after = Number(url.searchParams.get('after') ?? 0);
@@ -181,6 +203,7 @@ export class GammaHub extends DurableObject {
 
   async addDevice(b, { gpio, name, type, action, target }) {
     const input = type === 'button' || type === 'switch';
+    if (typeof name === 'string' && this.svc.getState(b.id)?.climate?.name.toLowerCase() === name.trim().toLowerCase()) throw bad(`Name '${name.trim()}' is already used`);
     if (!isPin(gpio) || typeof name !== 'string' || !NAME.test(name.trim()) || !['led', 'relay', 'servo', 'button', 'switch'].includes(type)) {
       throw bad('Check the name (letters, digits, spaces, _ or -), pin and type.');
     }

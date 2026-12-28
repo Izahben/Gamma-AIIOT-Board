@@ -3,6 +3,7 @@
 #include <ESPAsyncWebServer.h>
 #include <ArduinoJson.h>
 
+#include "climate.h"
 #include "cloud.h"
 #include "config.h"
 #include "device_store.h"
@@ -42,8 +43,11 @@ void buildState(JsonDocument& doc) {
   info["ip"]      = (sta ? WiFi.localIP() : WiFi.softAPIP()).toString();
   info["heap"]    = ESP.getFreeHeap();
   info["uptime"]  = millis() / 1000;
+  if (sta) info["rssi"] = WiFi.RSSI();
+  info["screen"] = display::ready();
   devices.toJson(doc);
   settings.toJson(doc);
+  climate::toJson(doc);
   JsonObject blocked = doc["blocked"].to<JsonObject>();   // pins the app should refuse up front
   for (int g = 0; g <= 48; g++) {
     if (const char* why = DeviceStore::pinBlockReason(g)) blocked[String(g)] = why;
@@ -210,7 +214,7 @@ static void screenLoop() {
   if (millis() - last < 300) return;
   last = millis();
   if (cloud::pairingCode().length()) return display::code(cloud::pairingCode());
-  if (cloud::paired()) return display::show(cloud::boardName(), "Online", "", GAMMA_FW_VERSION);
+  if (cloud::paired()) return display::show(cloud::boardName(), "Online", climate::line(), GAMMA_FW_VERSION);
   if (WiFi.status() == WL_CONNECTED) return display::show("Gamma", "Connecting to", "the Gamma server...");
   if (apOn) return display::show(apName(), "Password: " + settings.apPass, "Join, then open", "192.168.4.1/setup");
   display::show("Gamma", "Joining Wi-Fi", settings.ssid);
@@ -250,6 +254,7 @@ void setup() {
   devices.begin();
   devices.reservedPin = [](int g) { return settings.reservedBy(g); };
   display::begin();
+  climate::begin();
   display::show("Gamma", "Starting...", "", GAMMA_FW_VERSION);
   inputEvents = xQueueCreate(16, sizeof(InputEvent));
   xTaskCreate(inputTask, "inputs", 4096, nullptr, 2, nullptr);
@@ -266,6 +271,7 @@ void loop() {
   cloud::loop();
   usb::loop();
   inputLoop();
+  climate::loop();
   screenLoop();
   display::loop();
   delay(2);

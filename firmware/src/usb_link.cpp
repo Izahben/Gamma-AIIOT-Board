@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
+#include "climate.h"
 #include "cloud.h"
 #include "config.h"
 #include "display.h"
@@ -67,6 +68,7 @@ static void handle(Stream& io, const String& line) {
     }
   } else if (cmd == "findscreen") {
     out["ok"] = display::find();
+    climate::begin();
     out["sda"] = settings.pin("oled_sda"); out["scl"] = settings.pin("oled_scl");
     cloud::pushState();
   } else {

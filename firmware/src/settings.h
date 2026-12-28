@@ -4,7 +4,7 @@
 
 // Everything the board remembers besides its devices, kept in NVS.
 struct BoardPin { const char* key; const char* label; int gpio; };
-constexpr int BOARD_PINS = 9;
+constexpr int BOARD_PINS = 11;
 
 struct Settings {
   String ssid, pass, host, id, secret, apPass;

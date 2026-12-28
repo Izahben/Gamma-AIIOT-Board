@@ -18,7 +18,8 @@ void Settings::begin() {
   static const BoardPin defaults[BOARD_PINS] = {
     {"mic_sck", "microphone", PIN_MIC_SCK}, {"mic_ws", "microphone", PIN_MIC_WS}, {"mic_sd", "microphone", PIN_MIC_SD},
     {"amp_bclk", "speaker", PIN_AMP_BCLK}, {"amp_lrc", "speaker", PIN_AMP_LRC}, {"amp_din", "speaker", PIN_AMP_DIN},
-    {"oled_sda", "screen", PIN_OLED_SDA}, {"oled_scl", "screen", PIN_OLED_SCL}, {"batt_adc", "battery sensor", PIN_BATT_ADC}};
+    {"oled_sda", "screen", PIN_OLED_SDA}, {"oled_scl", "screen", PIN_OLED_SCL}, {"batt_adc", "battery sensor", PIN_BATT_ADC},
+    {"sensor_sda", "temperature sensor", -1}, {"sensor_scl", "temperature sensor", -1}};
   nvs.begin("gamma-sys", false);
   ssid   = nvs.getString("ssid", "");
   pass   = nvs.getString("pass", "");

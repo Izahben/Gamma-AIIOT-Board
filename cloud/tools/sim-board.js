@@ -25,7 +25,9 @@ export class SimBoard {
     this.fw = fw;
     this.log = log;
     this.devices = [];
-    this.pins = { mic_sck: 4, mic_ws: 5, mic_sd: 6, amp_bclk: 7, amp_lrc: 8, amp_din: 9, oled_sda: 10, oled_scl: 11, batt_adc: 1 };
+    this.pins = { mic_sck: 4, mic_ws: 5, mic_sd: 6, amp_bclk: 7, amp_lrc: 8, amp_din: 9, oled_sda: 10, oled_scl: 11, batt_adc: 1, sensor_sda: null, sensor_scl: null };
+    this.climate = null;
+    this.plugged = { chip: 'BME280', tempC: 28.4, humidity: 61, pressure: 1008.2 };   // what is wired up; null = nothing
     this.hw = { batteryFitted: true, batteryRatio: 2 };
     this.pending = new Map();
     this.rid = 0;
@@ -55,10 +57,12 @@ export class SimBoard {
     return { fw: this.fw, chip: 'ESP32-S3 (simulated)', flashMB: 16, ssid: 'Gamma', ip: '192.168.4.1', heap: 200000, uptime: 42 };
   }
 
+  readClimate() { return this.climate && (this.plugged ? { name: this.climate, ok: true, ...this.plugged } : { name: this.climate, ok: false }); }
+
   fullState() {
     const blocked = {};
     for (let g = 0; g <= 48; g++) { const why = BLOCKED(g); if (why) blocked[g] = why; }
-    return { info: this.info(), devices: this.devices.map((d) => ({ ...d })), blocked, pins: { ...this.pins }, hw: { ...this.hw } };
+    return { info: this.info(), devices: this.devices.map((d) => ({ ...d })), blocked, pins: { ...this.pins }, hw: { ...this.hw }, climate: this.readClimate() };
   }
 
   connect() {
@@ -153,7 +157,14 @@ export class SimBoard {
         if (args.hw) this.hw = { ...this.hw, ...args.hw };
         return this.#reply(id, true, this.fullState());
       }
-      case 'sensors': return this.#reply(id, true, { battery: this.battery });
+      case 'sensors': return this.#reply(id, true, { battery: this.battery, climate: this.readClimate() });
+      case 'climate':
+        if (!this.plugged) return this.#reply(id, false, 'No BMP280 or BME280 answered. Check VCC (3.3 V), GND, SDA and SCL');
+        this.climate = args.name; this.pins.sensor_sda = args.sda; this.pins.sensor_scl = args.scl;
+        return this.#reply(id, true, this.fullState());
+      case 'climate_off':
+        this.climate = this.pins.sensor_sda = this.pins.sensor_scl = null;
+        return this.#reply(id, true, this.fullState());
       default: return this.#reply(id, false, `Unknown command ${op}`);
     }
   }
