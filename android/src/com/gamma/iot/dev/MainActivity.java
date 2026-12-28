@@ -31,6 +31,8 @@ import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -44,6 +46,7 @@ public final class MainActivity extends Activity {
     // assets/config.json (both must be https). The board at 192.168.4.1 is reached through the
     // native bridge, never from page scripts.
     private String contentPolicy = buildPolicy("'self'");
+    private final Set<String> onlineHosts = new HashSet<>();   // filled before the page loads, then only read
 
     private final ExecutorService boardRequests = Executors.newFixedThreadPool(2);
     private volatile Network boardNetwork;
@@ -82,6 +85,7 @@ public final class MainActivity extends Activity {
         webView = new WebView(this);
         webView.setBackgroundColor(0xff0f1117);
         webView.getSettings().setJavaScriptEnabled(true);
+        webView.getSettings().setDomStorageEnabled(true);   // keeps the user signed in
         webView.getSettings().setAllowFileAccess(false);
         webView.getSettings().setAllowContentAccess(false);
         webView.setWebViewClient(new DashboardClient());
@@ -168,12 +172,13 @@ public final class MainActivity extends Activity {
         return sources.toString();
     }
 
-    private static void addSource(StringBuilder sources, String url, boolean websocket) {
+    private void addSource(StringBuilder sources, String url, boolean websocket) {
         Uri uri = Uri.parse(url == null ? "" : url);
         String host = uri.getHost();
         if (!"https".equals(uri.getScheme()) || host == null || !host.matches("[A-Za-z0-9.-]+")) return;
         String authority = host + (uri.getPort() == -1 ? "" : ":" + uri.getPort());
         sources.append(" https://").append(authority);
+        onlineHosts.add(authority);
         if (websocket) sources.append(" wss://").append(authority);
     }
 
@@ -196,6 +201,8 @@ public final class MainActivity extends Activity {
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri url = request.getUrl();
             String path = url.getPath();
+            // Sign-in and the Gamma server go out to the internet as normal. Everything else stays blocked.
+            if ("https".equals(url.getScheme()) && onlineHosts.contains(url.getAuthority())) return null;
             if (!dashboardOrigin(url) || !"GET".equals(request.getMethod()) || path == null) {
                 return missingAsset();
             }

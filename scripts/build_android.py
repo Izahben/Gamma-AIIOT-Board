@@ -32,6 +32,7 @@ def jdk_executable(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, help="Android SDK directory")
+    parser.add_argument("--debuggable", action="store_true", help="build Gamma-test.apk for the automated test")
     args = parser.parse_args()
     default_sdk = (
         Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local")) / "Android/Sdk"
@@ -65,7 +66,7 @@ def main():
     os.environ["GAMMA_KS_PASS"] = password
 
     java = jdk_executable("java")
-    output = BUILD / "Gamma.apk"
+    output = BUILD / ("Gamma-test.apk" if args.debuggable else "Gamma.apk")
     with tempfile.TemporaryDirectory(dir=BUILD) as directory:
         work = Path(directory)
         resources = work / "resources.zip"
@@ -80,7 +81,7 @@ def main():
         run(aapt, "compile", "--dir", ANDROID / "res", "-o", resources)
         run(aapt, "link", "--manifest", ANDROID / "AndroidManifest.xml", "-I", platform,
             "--min-sdk-version", MIN_SDK, "--target-sdk-version", TARGET_SDK,
-            "-A", assets, "-o", unsigned, resources)
+            "-A", assets, "-o", unsigned, *(["--debug-mode"] if args.debuggable else []), resources)
         run(java, "-m", "jdk.compiler/com.sun.tools.javac.Main", "-source", "8", "-target", "8",
             "-Xlint:-options", "-classpath", platform, "-d", classes,
             *sorted((ANDROID / "src").rglob("*.java")), *sorted((ANDROID / "third_party").rglob("*.java")))

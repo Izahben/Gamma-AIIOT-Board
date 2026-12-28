@@ -50,9 +50,28 @@ jobs:
           for f in index.html app.js usb.js app.css config.json vendor/esptool.js firmware/manifest.json firmware/gamma.bin; do unzip -l .build/android/Gamma.apk | grep -q "assets/$f" || { echo "::error::$f is missing from the APK"; exit 1; }; done
       - uses: actions/upload-artifact@v4
         with: { name: Gamma-apk, path: .build/android/Gamma.apk }
+      # The same app, marked debuggable so the test below can look inside it. Never published.
+      - run: python3 scripts/build_android.py --debuggable
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: npm ci
+        working-directory: cloud
+      - name: Allow the emulator to use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Test the app on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: node cloud/tools/android-check.mjs .build/android/Gamma-test.apk
 
   release:
-    needs: [server, firmware, android]
+    needs: [server, firmware, android, live-check]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions: { contents: write }

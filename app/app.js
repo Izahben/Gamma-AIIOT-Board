@@ -537,7 +537,7 @@ ROUTES.settings = (root) => {
     h('h2', {}, 'Connection'), h('div', { class: 'card' }, h('p', {}, 'Live updates: ', live), h('p', { class: 'hint mono' }, backendBase().replace(/^https?:\/\//, ''))),
     window.GammaBoard ? null : h('h2', {}, 'Android app'),
     window.GammaBoard ? null : h('div', { class: 'card' }, h('p', {}, 'Install Gamma on your phone. It can also flash a board over a USB cable.'), h('p', {}, h('a', { class: 'btn btn-accent', href: APK_URL, rel: 'noopener' }, 'Download the APK'))),
-    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', {}, 'Gamma 1.0'), h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Chat history is kept with your board and deleted when you unlink it.')));
+    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', {}, 'Gamma 1.0.1'), h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Chat history is kept with your board and deleted when you unlink it.')));
   view.update = paint;
 };
 
