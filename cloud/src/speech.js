@@ -20,8 +20,8 @@ export const isWav = (b) => b.length > 44 && String.fromCharCode(...b.subarray(0
 export async function speechCheck(ai) {
   const t0 = Date.now();
   try {
-    const spoken = await ai.run('@cf/myshell-ai/melotts', { prompt: 'Set the arm to forty five degrees.', lang: 'en' });
-    const text = await transcribe(ai, Buffer.from(spoken.audio, 'base64'), ['Arm', 'Beta']);
+    const spoken = await ai.run('@cf/deepgram/aura-1', { text: 'Set the arm to forty five degrees.', encoding: 'linear16', container: 'wav', sample_rate: 16000 });
+    const text = await transcribe(ai, new Uint8Array(await new Response(spoken instanceof Response ? spoken.body : spoken).arrayBuffer()), ['Arm', 'Beta']);
     return { ok: /arm/i.test(text) && /45|forty/i.test(text), heard: text.slice(0, 200), ms: Date.now() - t0 };
   } catch (err) { return { ok: false, error: String(err.message).slice(0, 300), ms: Date.now() - t0 }; }
 }
