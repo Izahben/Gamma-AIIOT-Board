@@ -9,7 +9,7 @@ const PATIENCE = 6000;      // a person is waiting: when a model is slower than 
 // The whole sentence is a goodbye ("Good night. Go to sleep."), not "turn off the lamp and go to sleep".
 const GOODBYE = /^(?:[\s.,!]*(?:ok(?:ay)?|thanks|thank you|gamma|now|good ?night|good ?bye|bye|go to sleep))+[\s.,!]*$/i, LEAVING = /night|bye|sleep/i, SLEEP = /night|sleep/i;
 
-function wav(chunks) {
+export function wav(chunks) {
   const n = chunks.reduce((a, c) => a + c.length, 0), out = new Uint8Array(44 + n * 2), v = new DataView(out.buffer);
   const put = (at, s) => { for (let i = 0; i < s.length; i++) out[at + i] = s.charCodeAt(i); };
   put(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); put(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, RATE, true); v.setUint32(28, RATE * 2, true);

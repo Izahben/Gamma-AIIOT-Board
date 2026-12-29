@@ -6,6 +6,7 @@ import { Hub, BoardOffline, BoardTimeout, BoardError } from './hub.js';
 import { createBoardService, PIN_KEYS } from './boards.js';
 import { createAgent, AgentUnavailable } from './agent.js';
 import { supabaseVerifier, AuthUnavailable } from './auth.js';
+import { openrouterVoice } from './openrouter-voice.js';
 import { openrouterCheck } from './openrouter.js';
 import { buildProviders } from './providers.js';
 import { aiCheck } from './ai-check.js';
@@ -100,9 +101,10 @@ export class GammaHub extends DurableObject {
     if (req.method === 'GET' && url.pathname === '/v1/ai-check') {        // public, so few runs for everyone together
       if (!this.allow('aicheck', 10, HOUR)) throw new Fail(429, 'The AI check ran recently. Try again later.');
       const { AI, QWEN_API_KEY } = this.env, failed = (e) => ({ ok: false, error: String(e.message).slice(0, 300) });
-      const [models, speech, voice, backup, openrouter] = await Promise.all([aiCheck(this.providers), AI ? speechCheck(AI) : null,
-        AI && QWEN_API_KEY ? talkCheck(AI, QWEN_API_KEY, this.providers).catch(failed) : qwenCheck(QWEN_API_KEY), AI ? talkCheck(AI, null, this.providers, this.backupVoice(['Arm'])).catch(failed) : null, openrouterCheck(this.env.OPENROUTER_API_KEY)]);
-      return { models, speech, voice, backup, openrouter };
+      const [models, speech, voice, backup, openrouter, openrouter_voice] = await Promise.all([aiCheck(this.providers), AI ? speechCheck(AI) : null,
+        AI && QWEN_API_KEY ? talkCheck(AI, QWEN_API_KEY, this.providers).catch(failed) : qwenCheck(QWEN_API_KEY), AI ? talkCheck(AI, null, this.providers, this.backupVoice(['Arm'])).catch(failed) : null, openrouterCheck(this.env.OPENROUTER_API_KEY),
+        AI && this.env.OPENROUTER_API_KEY ? talkCheck(AI, null, this.providers, null, this.openrouterVoice(['Arm'])).catch(failed) : null]);
+      return { models, speech, voice, backup, openrouter, openrouter_voice };
     }
     const token = /^Bearer (.+)$/.exec(req.headers.get('Authorization') ?? '')?.[1];
     const user = token ? await this.verify(token) : null;
@@ -254,6 +256,8 @@ export class GammaHub extends DurableObject {
     return this.summary(b);
   }
 
+  openrouterVoice(names) { return openrouterVoice({ key: this.env.OPENROUTER_API_KEY, ai: this.env.AI, names, log: (x) => console.warn(x) }); }
+
   backupVoice(names) { return () => createBackupVoice({ ai: this.env.AI, providers: this.providers, names, log: (x) => console.warn(x) }); }
 
   async addDevice(b, input) { await this.svc.addDevice(b.id, input); return this.stateOf(b); }
@@ -374,7 +378,8 @@ export class GammaHub extends DurableObject {
           if (!row.owner_id) return refuse('Link me to your account first.');
           if (!this.env.QWEN_API_KEY && !this.env.AI) return refuse('Voice is not set up on this server.');
           if (!this.allow(`talk:${row.owner_id}`, 12, 60_000) || !this.allow(`talkday:${row.owner_id}`, Number(this.env.TALK_DAILY_LIMIT || 300), 24 * HOUR)) return refuse('You reached the voice limit for now.');
-          const talk = createTalk({ key: (this.qwenRest ?? 0) > Date.now() ? null : this.env.QWEN_API_KEY, url: this.env.QWEN_URL || undefined, board: row, svc: this.svc, hub: this.hub, providers: this.providers,
+          const resting = (this.qwenRest ?? 0) > Date.now();
+          const talk = createTalk({ key: resting ? null : this.env.QWEN_API_KEY, open: !resting && this.env.LIVE_VOICE === 'openrouter' && this.env.OPENROUTER_API_KEY && this.env.AI ? this.openrouterVoice((this.svc.getState(id)?.devices ?? []).map((d) => d.name)) : null, url: this.env.QWEN_URL || undefined, board: row, svc: this.svc, hub: this.hub, providers: this.providers,
             history: (chat) => this.q.lately.all(chat).reverse(), log: (x) => console.warn(x),
             toBoard: (o) => (o instanceof Uint8Array ? this.hub.sendAudio(id, o) : this.hub.sendToBoard(id, o)),
             backup: this.env.AI ? this.backupVoice((this.svc.getState(id)?.devices ?? []).map((d) => d.name)) : null,

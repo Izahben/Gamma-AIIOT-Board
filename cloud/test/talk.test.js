@@ -1,7 +1,7 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
 import { startServer, TOKEN_A, TOKEN_B, sleep, text, toolCall, lastRole } from './helpers.js';
 import { startFakeQwen } from '../tools/fake-qwen.mjs';
-import { createEncoder, createResampler, decode } from '../src/adpcm.js'; import { ruleMood } from '../src/mood.js'; import { createTalk } from '../src/talk.js';
+import { createEncoder, createResampler, decode } from '../src/adpcm.js'; import { ruleMood } from '../src/mood.js'; import { createTalk } from '../src/talk.js'; import { translate } from '../src/openrouter-voice.js';
 
 const tone = (ms, amp = 8000, rate = 16000) => Int16Array.from({ length: rate * ms / 1000 }, (_, i) => Math.sin(i / rate * 2 * Math.PI * 300) * amp);
 const until = async (f, ms = 6000) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(20)) { const v = f(); if (v) return v; } throw new Error('waited too long for ' + f); };
@@ -90,4 +90,21 @@ test('spoken conversation: a new device waits for a name from the person', async
   const { board, speak, said } = await setup(t, [{ hears: 'Create an LED on GPIO 14', calls: add('LED1'), says: 'What should I call it?' }, { hears: 'Kitchen lite', calls: add('Kitchen light'), says: 'Done.' }]);
   board.talk('start'); await speak(); await until(() => said() === 1); assert.equal(board.devices.length, 1, 'nothing created with a name nobody said');
   board.talk('played'); await speak(); await until(() => said() === 2); assert.equal(board.devices.find((d) => d.gpio === 14)?.name, 'Kitchen light'); board.close();
+});
+
+test('OpenRouter voice: its message names are translated and the spoken words are written down before the answer is saved', async () => {
+  const sent = [], on = {}, ws = { addEventListener: (t, f) => { on[t] = f; }, send: (d) => sent.push(JSON.parse(d)), close() {} }, from = (m) => on.message({ data: JSON.stringify(m) });
+  let heard = 0; const link = translate(ws, async (pcm) => { heard = pcm.length; await sleep(50); return 'Turn on Beta.'; });
+  const board = [], saved = [], used = [];
+  const svc = { getState: () => ({ devices: [], voice: { word: 'Gamma' } }), pickChat: () => null, addExchange: (b, c, s, q, a) => { saved.push([q, a]); return { chat: 1 }; }, trace() {} };
+  const talk = createTalk({ open: async () => link, board: { id: 'x' }, svc, hub: {}, providers: [], toBoard: (o) => board.push(o), runTools: async (name, args) => { used.push([name, args]); return { ok: true }; } });
+  await sleep(10); from({ type: 'session.created' }); const s = sent[0].session;
+  assert.equal(s.type, 'realtime'); assert.ok(s.tools.every((t) => t.type === 'function' && t.name && !t.function)); assert.equal(s.audio.input.transcription, undefined); assert.equal(s.modalities, undefined);
+  from({ type: 'session.updated', session: { audio: { output: { format: { type: 'audio/pcm', rate: 24000 } } } } }); assert.equal(talk.times.rate, 24000);
+  const e = createEncoder(); for (const f of e.push(tone(2000))) talk.audio(f); from({ type: 'input_audio_buffer.speech_started' }); for (const f of e.push(tone(1000))) talk.audio(f); from({ type: 'input_audio_buffer.speech_stopped' });
+  assert.ok(heard > 20000 && heard < 28000, `only what was said: ${heard}`);
+  from({ type: 'response.created' }); from({ type: 'response.function_call_arguments.done', call_id: '1', name: 'set_device', arguments: '{"name":"Beta","on":true}' }); from({ type: 'response.done', response: {} });
+  await sleep(100); assert.deepEqual(used, [['set_device', { name: 'Beta', on: true }]]); assert.equal(sent.at(-1).type, 'response.create');
+  from({ type: 'response.created' }); from({ type: 'response.output_audio_transcript.delta', delta: 'Beta is on.' }); from({ type: 'response.output_audio.delta', delta: Buffer.from(tone(300, 8000, 24000).buffer).toString('base64') }); from({ type: 'response.done', response: {} });
+  await sleep(20); assert.deepEqual(saved, [['Turn on Beta.', 'Beta is on.']]); assert.ok(board.some((x) => x instanceof Uint8Array)); talk.stop();
 });

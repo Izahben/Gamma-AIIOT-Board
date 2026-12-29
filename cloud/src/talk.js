@@ -33,7 +33,8 @@ export async function openQwen(key, url = QWEN_URL) {
 }
 
 // board: the database row. toBoard(object | Uint8Array) sends to it. prompt/tools can be replaced for the live check.
-export function createTalk({ key, url, board, toBoard, svc, hub, providers, history = () => [], runTools = runTool, fetchImpl = fetch, backup = null, onRefused = () => {}, onEnd = () => {}, log = () => {} }) {
+// open: another way to reach a live voice, in place of Qwen's own address.
+export function createTalk({ key, url, open = null, board, toBoard, svc, hub, providers, history = () => [], runTools = runTool, fetchImpl = fetch, backup = null, onRefused = () => {}, onEnd = () => {}, log = () => {} }) {
   const state = svc.getState(board.id), chat = svc.pickChat(board.id);
   let qwen = null, ready = false, over = false, timer = null, waiting = [], waitingSize = 0;
   let encoder = createEncoder(), resample = (x) => x, rate = 24_000;
@@ -63,8 +64,8 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
   }
 
   async function connect() {
-    if (!key) return useBackup('no key');
-    let ws; try { ws = await openQwen(key, url); } catch (err) { return useBackup(err.message); }
+    if (!key && !open) return useBackup('no key');
+    let ws; try { ws = await (open ? open() : openQwen(key, url)); } catch (err) { return useBackup(err.message); }
     attach(ws);
   }
   // Qwen refused before the conversation began: the backup takes over, and the words said so far are not lost.
@@ -193,8 +194,8 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
 }
 
 // For the live check: a machine voice gives two orders to a pretend board, through the real Qwen.
-export async function talkCheck(ai, key, providers, backup = null) {
-  if (!key && !backup) return { ok: false, error: 'QWEN_API_KEY is not set' };
+export async function talkCheck(ai, key, providers, backup = null, open = null) {
+  if (!key && !backup && !open) return { ok: false, error: 'QWEN_API_KEY is not set' };
   const speak = async (text) => {
     const out = await ai.run('@cf/deepgram/aura-1', { text, encoding: 'linear16', container: 'none', sample_rate: 16000 });
     const raw = await new Response(out instanceof Response ? out.body : out).arrayBuffer();
@@ -205,7 +206,7 @@ export async function talkCheck(ai, key, providers, backup = null) {
   const svc = { getState: () => ({ devices, climate: null, voice: { word: 'Gamma' } }), pickChat: () => null, addExchange: (b, c, s, q, a) => { log.push({ heard: q, said: a }); return { chat: 1 }; }, trace() {} };
   const results = [];
   let next, ended = null; const reached = () => new Promise((r) => { next = r; });
-  const talk = createTalk({ key, backup, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ note: x }), onEnd: (e) => { ended ??= e.why; next?.(e.why); },
+  const talk = createTalk({ key, open, backup, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ note: x }), onEnd: (e) => { ended ??= e.why; next?.(e.why); },
     runTools: async (name, args, ctx) => {
       const refused = name === 'add_device' && (!args.name || !chosenByUser(args.name, ctx.said)); used.push({ name, args, refused });
       return refused ? { error: 'The user has not chosen a name yet. Nothing was created. Ask what the device should be called.' } : { ok: true };

@@ -2,6 +2,8 @@
 // Outside providers (OpenAI-compatible, from the AI_PROVIDERS secret) come first, then Workers AI,
 // which needs no key and is always there as the fallback.
 
+import { OR_TEXT } from './openrouter.js';
+
 const TIMEOUT = 20_000;
 
 function outside({ name, baseUrl, key, model }, fetchImpl) {
@@ -49,5 +51,7 @@ export function buildProviders(env, fetchImpl = fetch) {
   if (env.AI_PROVIDERS) { try { list = JSON.parse(env.AI_PROVIDERS); } catch { console.error('AI_PROVIDERS is not valid JSON, ignoring it'); } }
   const extra = (Array.isArray(list) ? list : []).filter((p) => p?.name && p.baseUrl && p.key && p.model).map((p) => outside(p, fetchImpl));
   const models = env.AI ? String(env.AI_MODELS ?? '').split(',').map((s) => s.trim()).filter(Boolean) : [];
-  return [...extra, ...models.map((m) => workersAi(env.AI, m))];
+  // OpenRouter's free models come last: only 50 free questions a day, and a different model may answer each time.
+  const free = env.OPENROUTER_API_KEY?.trim() ? [outside({ name: 'openrouter-free', baseUrl: OR_TEXT, key: env.OPENROUTER_API_KEY.trim(), model: 'openrouter/free' }, fetchImpl)] : [];
+  return [...extra, ...models.map((m) => workersAi(env.AI, m)), ...free];
 }
