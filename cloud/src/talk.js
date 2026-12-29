@@ -115,7 +115,10 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
         log(`voice error: ${JSON.stringify(m.error ?? m).slice(0, 300)}`);
         if (!ready) end('error', 'Voice is not available right now.');
         break;
-      default: break;
+      default:
+        // Account problems (no credit, model not allowed) come without a type, and then Qwen hangs up.
+        if (!m.type) { log(`voice: Qwen says ${JSON.stringify(m).slice(0, 500)}`); end('error', 'The voice service refused. Check the Qwen account.'); }
+        break;
     }
   }
 
@@ -196,30 +199,4 @@ export async function talkCheck(ai, key, providers) {
   } finally { talk.stop(); }
   const servo = used.some((u) => u.name === 'set_servo' && u.args.angle === 45), made = used.some((u) => u.name === 'add_device' && u.args.name);
   return { ok: servo && !made && t.audio > 0 && log.some((x) => x.said), servo, invented_a_name: made, slept: used.some((u) => u.name === 'end_conversation' && u.args.sleep), ready_ms: talk.times.ready, voice_rate: talk.times.rate, audio_kb: Math.round(t.audio / 1024), moods: t.moods, used, results, log };
-}
-
-// Temporary: which session settings does Qwen accept?
-export async function sessionProbe(key) {
-  const base = { modalities: ['text', 'audio'], input_audio_format: 'pcm', output_audio_format: 'pcm', instructions: 'You are Gamma. Answer in one short sentence.' };
-  const nested = { input: { format: { type: 'pcm', sample_rate: 16_000 } }, output: { format: { type: 'pcm', sample_rate: 16_000 } } };
-  const tools = [...TOOL_DEFS, END_TOOL], plain = JSON.parse(JSON.stringify(tools)); for (const t of plain) delete t.function.parameters.additionalProperties;
-  const flat = plain.map((t) => ({ type: 'function', ...t.function }));
-  const variants = { base, transcription: { ...base, input_audio_transcription: { model: 'qwen3-asr-flash-realtime' } }, nested: { modalities: base.modalities, instructions: base.instructions, audio: nested }, both: { ...base, audio: nested },
-    semantic: { ...base, turn_detection: { type: 'semantic_vad', threshold: 0.5, silence_duration_ms: 700 } }, server: { ...base, turn_detection: { type: 'server_vad', threshold: 0.5, silence_duration_ms: 700 } },
-    temperature: { ...base, temperature: 0.6 }, tools: { ...base, tools }, tools_plain: { ...base, tools: plain }, tools_flat: { ...base, tools: flat }, one_tool: { ...base, tools: [plain[0]] } };
-  const one = async (session) => {
-    const events = [], t0 = Date.now(); let ws;
-    try {
-      ws = await openQwen(key);
-      await new Promise((done) => {
-        const stop = setTimeout(done, 6000), note = (x) => events.push(`${Date.now() - t0} ${x}`);
-        ws.addEventListener('message', (e) => { const m = JSON.parse(e.data); note(m.type + (m.error ? ' ' + JSON.stringify(m.error).slice(0, 200) : '') + (m.type === 'session.updated' ? ` rate ${JSON.stringify(m.session?.audio?.output ?? m.session?.output_audio_format)} vad ${m.session?.turn_detection?.type} tools ${m.session?.tools?.length}` : ''));
-          if (m.type === 'session.created') ws.send(JSON.stringify({ type: 'session.update', session })); if (m.type === 'session.updated' || m.type === 'error') { clearTimeout(stop); done(); } });
-        ws.addEventListener('close', (e) => { note(`closed ${e.code} ${e.reason}`); clearTimeout(stop); done(); });
-      });
-    } catch (e) { events.push(String(e.message).slice(0, 200)); } finally { try { ws?.close(1000); } catch { /* closed */ } }
-    return events;
-  };
-  const out = {}; for (const [name, s] of Object.entries(variants)) out[name] = await one(s);
-  return out;
 }

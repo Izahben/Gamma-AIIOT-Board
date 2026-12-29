@@ -9,7 +9,7 @@ import { supabaseVerifier, AuthUnavailable } from './auth.js';
 import { buildProviders } from './providers.js';
 import { aiCheck } from './ai-check.js';
 import { cleanWord, soundsFor } from './wakeword.js';
-import { createTalk, sessionProbe, talkCheck } from './talk.js';
+import { createTalk, talkCheck } from './talk.js';
 import { MAX_AUDIO, isWav, qwenCheck, speechCheck, transcribe } from './speech.js';
 import config from '../../app/config.json';
 import * as pairing from './pairing.js';
@@ -98,7 +98,7 @@ export class GammaHub extends DurableObject {
     if (req.method === 'GET' && url.pathname === '/v1/ai-check') {        // public, so few runs for everyone together
       if (!this.allow('aicheck', 10, HOUR)) throw new Fail(429, 'The AI check ran recently. Try again later.');
       const [models, speech, voice] = await Promise.all([aiCheck(this.providers), this.env.AI ? speechCheck(this.env.AI) : null, this.env.AI ? talkCheck(this.env.AI, this.env.QWEN_API_KEY, this.providers).catch((e) => ({ ok: false, error: String(e.message).slice(0, 300) })) : qwenCheck(this.env.QWEN_API_KEY)]);
-      return { models, speech, voice, ...(this.env.QWEN_API_KEY && !voice?.ok ? { probe: await sessionProbe(this.env.QWEN_API_KEY) } : {}) };
+      return { models, speech, voice };
     }
     const token = /^Bearer (.+)$/.exec(req.headers.get('Authorization') ?? '')?.[1];
     const user = token ? await this.verify(token) : null;

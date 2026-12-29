@@ -224,7 +224,7 @@ test('AI check: reports which models use the tools correctly, and is limited', a
   const r = await s.call('GET', '/v1/ai-check');
   assert.deepEqual(r.json.models.map((m) => m.ok), [true, false, false]);
   assert.ok(!JSON.stringify(r.json).includes('top-secret-key'));
-  for (let i = 0; i < 3; i++) await s.call('GET', '/v1/ai-check');
+  for (let i = 0; i < 9; i++) await s.call('GET', '/v1/ai-check');
   assert.equal((await s.call('GET', '/v1/ai-check')).status, 429);
 });
 
