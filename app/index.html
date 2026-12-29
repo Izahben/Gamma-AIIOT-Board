@@ -60,19 +60,21 @@
     <div class="logo">GAMMA</div>
     <p class="muted">AI + IoT control board</p>
     <h1 id="auth-title">Sign in</h1>
-    <div class="tabs" role="tablist">
+    <p class="muted hidden" id="auth-note"></p>
+    <div class="tabs" id="auth-tabs" role="tablist">
       <button type="button" role="tab" id="tab-signin" aria-selected="true">Sign in</button>
-      <button type="button" role="tab" id="tab-signup" aria-selected="false">Create account</button>
+      <button type="button" role="tab" id="tab-signup" aria-selected="false">Sign up</button>
     </div>
     <form id="auth-form" novalidate>
-      <div class="field"><label for="auth-email">Email</label>
+      <div class="field" id="email-field"><label for="auth-email">Email</label>
         <input id="auth-email" type="email" autocomplete="username" required></div>
-      <div class="field"><label for="auth-password">Password</label>
+      <div class="field" id="password-field"><label for="auth-password" id="auth-password-label">Password</label>
         <input id="auth-password" type="password" autocomplete="current-password" minlength="8" required></div>
       <div class="field hidden" id="confirm-field"><label for="auth-confirm">Confirm password</label>
         <input id="auth-confirm" type="password" autocomplete="new-password"></div>
       <button class="btn btn-accent" id="auth-submit" type="submit">Sign in</button>
     </form>
+    <p class="auth-links"><button type="button" class="link" id="forgot-link">Forgot password?</button><button type="button" class="link" id="switch-link">New to Gamma? Sign up</button></p>
     <p class="status" id="auth-status" role="status"></p>
   </div>
 
@@ -123,6 +125,7 @@
   <main class="content" id="view" tabindex="-1"></main>
 </div>
 
+<div class="pull" id="pull" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/></svg></div>
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
 <script src="vendor/esptool.js"></script>

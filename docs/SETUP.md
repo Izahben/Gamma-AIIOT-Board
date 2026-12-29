@@ -12,7 +12,7 @@ If you change the Supabase project, also change its address in `app/_headers`.
 
 ## Supabase (accounts only)
 
-* **Authentication → URL Configuration → Site URL**: your Gamma address, so confirmation links open the app.
+* **Authentication → URL Configuration → Site URL**: your Gamma address, so confirmation and password reset links open the app. Add the same address with `/**` under Redirect URLs.
 * **Confirm email**: Supabase's built-in email is meant for testing. It is limited to a few messages an hour and may only
   reach members of your Supabase team. Before inviting other people, either set up your own SMTP sender or turn
   "Confirm email" off.

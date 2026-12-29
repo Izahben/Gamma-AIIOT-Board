@@ -40,13 +40,13 @@ const auth = {
   session: null,
   load() { try { this.session = JSON.parse(store.get(SESSION_KEY) || 'null'); } catch { this.session = null; } },
   save(s) { this.session = s; if (s) store.set(SESSION_KEY, JSON.stringify(s)); else store.del(SESSION_KEY); },
-  async request(path, body, token) {
+  async request(path, body, token, method = 'POST') {
     let res;
     try {
       res = await fetch(cfg.projectUrl + '/auth/v1/' + path, {
-        method: 'POST',
+        method,
         headers: { 'Content-Type': 'application/json', apikey: cfg.publishableKey, ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-        body: JSON.stringify(body ?? {}),
+        body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
       });
     } catch { throw new Error('Could not reach the sign-in service. Check your internet connection.'); }
     const data = await res.json().catch(() => ({}));
@@ -67,6 +67,15 @@ const auth = {
     const d = await this.request('signup?redirect_to=' + encodeURIComponent(backendBase() + '/'), { email, password });
     if (d.access_token) { this.save(this.toSession(d)); return 'signed-in'; }
     return 'confirm-email';
+  },
+  // Emails a link to the website. The answer is the same whether or not the address has an account.
+  forgot(email) { return this.request('recover?redirect_to=' + encodeURIComponent(backendBase() + '/'), { email }); },
+  whose(token) { return this.request('user', null, token, 'GET'); },
+  // token: from the emailed link. It is used here only: Gamma itself accepts nothing but a sign-in with a password.
+  async setPassword(token, password) {
+    await this.request('user', { password }, token, 'PUT');
+    try { await this.request('logout?scope=global', {}, token); } catch { /* the new password counts anyway */ }     // sign out everywhere else
+    this.save(null);
   },
   refreshing: null,
   refresh() {                                   // one refresh at a time, shared by parallel requests
@@ -99,6 +108,8 @@ function friendlyAuthError(d) {
   if (/not confirmed/i.test(m)) return 'Confirm your email first: open the link Supabase sent you, then sign in.';
   if (/already registered|already been registered/i.test(m)) return 'That email already has an account. Use Sign in.';
   if (/password/i.test(m) && /(short|least|weak|characters)/i.test(m)) return 'Use a longer password (at least 8 characters).';
+  if (/sending .*email|not authorized/i.test(m)) return 'Gamma could not send an email to this address. Please try again later.';
+  if (/jwt|session.*(missing|not found)|token.*expired/i.test(m)) return 'This link has expired. Ask for a new one.';
   if (/rate limit|too many/i.test(m)) return 'Too many attempts. Wait a few minutes and try again.';
   if (/invalid.*api.*key|apikey/i.test(m)) return 'Sign-in is not set up correctly on this server.';
   return m || 'Sign-in failed. Try again.';
@@ -438,6 +449,7 @@ ROUTES.ask = (root) => {
     if (!send.disabled) paint();
   };
   view.onChatDeleted = forget;
+  view.refresh = async () => { if (send.disabled || recording) return; await loadChats(); if (app.chatId) await open(app.chatId, true); };
   app.messages = []; app.chatId = null; paint();
   // Open the chat that was open last time, or the newest one.
   const turn = loading;
@@ -710,6 +722,7 @@ ROUTES.configure = (root) => {
     pinBtn, pinStatus));
 
   view.update = () => { /* keep what you are typing */ };
+  view.refresh = render;                             // asked for by pulling down
 };
 
 ROUTES.boards = (root) => {
@@ -787,6 +800,7 @@ ROUTES.settings = (root) => {
 // Plug in, flash, Wi-Fi, link. Kept outside the page so moving around the app does not lose the cable.
 const cable = { port: null, con: null };
 ROUTES.firmware = (root) => {
+  view.noPull = true;                                // never while a board is being written
   root.append(h('h1', {}, 'Firmware'), h('p', { class: 'muted' }, 'Install Gamma on a board with a USB cable, then link it to your account.'));
   if (!GammaUsbLink.supported()) {
     return root.append(h('div', { class: 'card', style: 'margin-top:14px' }, h('p', {}, 'This browser cannot use USB. Open Gamma in Chrome or Edge on a computer, or use the Android app with a USB OTG cable.'),
@@ -897,33 +911,99 @@ ROUTES.account = (root) => {
     h('p', { class: 'hint', style: 'margin-top:14px' }, 'Signing out does not unlink your boards. They stay linked to this account.'));
 };
 
-// ---------------------------------------------------------------- sign-in screen
-let signUpMode = false;
-function setMode(up) {
-  signUpMode = up;
-  $('tab-signin').setAttribute('aria-selected', String(!up));
-  $('tab-signup').setAttribute('aria-selected', String(up));
-  $('confirm-field').classList.toggle('hidden', !up); $('auth-confirm').value = '';
-  $('auth-title').textContent = up ? 'Create your account' : 'Sign in';
-  $('auth-submit').textContent = up ? 'Create account' : 'Sign in';
-  $('auth-password').autocomplete = up ? 'new-password' : 'current-password';
-  $('auth-status').textContent = ''; $('auth-status').className = 'status';
+// ---------------------------------------------------------------- pull down to refresh (touch screens)
+async function refreshNow() {
+  if (!auth.session || !$('auth-screen').classList.contains('hidden')) return location.reload();
+  const before = app.boardId, on = view;
+  if (!app.live) { wsDelay = 1000; clearTimeout(wsTimer); connectLive(); }
+  await loadBoards();
+  if (view !== on) return;                            // another page was opened meanwhile
+  if (app.boardId !== before) render(); else if (view.refresh) await view.refresh(); else view.update?.();
 }
-$('tab-signin').addEventListener('click', () => setMode(false));
-$('tab-signup').addEventListener('click', () => setMode(true));
+(function pullToRefresh() {
+  const ring = $('pull'), FULL = 76; let from = null, pulled = 0, spinning = false;
+  const place = (y, seen) => { ring.style.transform = `translateY(${y - 50}px)`; ring.style.opacity = seen; };
+  const hide = () => { ring.className = 'pull'; ring.style.transform = ring.style.opacity = ''; pulled = 0; };
+  const scrolled = (el) => { for (; el && el !== document.documentElement; el = el.parentElement) if (el.scrollTop > 0) return true; return window.scrollY > 0; };
+  document.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    from = spinning || e.touches.length !== 1 || view.noPull || mode === 'reset' || $('sidebar').classList.contains('open')
+      || e.target.closest?.('input[type=range],textarea,.log') || scrolled(e.target) ? null : { x: t.clientX, y: t.clientY, sure: false };
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!from) return;
+    const dx = e.touches[0].clientX - from.x, dy = e.touches[0].clientY - from.y;
+    if (!from.sure) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (e.touches.length !== 1 || dy <= Math.abs(dx)) { from = null; return; }        // scrolling or swiping, not pulling
+      from.sure = true;
+    }
+    if (e.cancelable) e.preventDefault();
+    pulled = Math.min(120, Math.max(0, dy) * 0.55);
+    const part = Math.min(1, pulled / FULL);
+    ring.className = 'pull drag' + (part === 1 ? ' ready' : ''); ring.style.setProperty('--turn', part.toFixed(2)); place(pulled, part);
+  }, { passive: false });
+  const drop = async (e) => {
+    const go = from?.sure && pulled >= FULL && e.type === 'touchend'; from = null;
+    if (spinning) return;
+    if (!go) return hide();
+    spinning = true; ring.className = 'pull spin'; place(FULL, 1);
+    try { await Promise.all([refreshNow(), new Promise((r) => setTimeout(r, 600))]); } catch (err) { if (err.status !== 401) toast(err.message); } finally { spinning = false; hide(); }
+  };
+  document.addEventListener('touchend', drop); document.addEventListener('touchcancel', drop);
+})();
+
+// ---------------------------------------------------------------- sign-in screen
+const MODES = {
+  signin: { title: 'Sign in', button: 'Sign in' },
+  signup: { title: 'Create your account', button: 'Sign up' },
+  forgot: { title: 'Forgot your password?', button: 'Send reset link', note: 'Enter the email of your account. We will send you a link to choose a new password.' },
+  reset: { title: 'Choose a new password', button: 'Save new password' },
+};
+let mode = 'signin', recovery = null;       // recovery: { token, email } from a reset link, kept in memory only
+function authSay(text, cls = '') { $('auth-status').className = 'status ' + cls; $('auth-status').textContent = text; }
+function setMode(m) {
+  mode = m;
+  const show = (id, on) => $(id).classList.toggle('hidden', !on), tabs = m === 'signin' || m === 'signup', twice = m === 'signup' || m === 'reset';
+  $('tab-signin').setAttribute('aria-selected', String(m === 'signin'));
+  $('tab-signup').setAttribute('aria-selected', String(m === 'signup'));
+  show('auth-tabs', tabs); show('email-field', m !== 'reset'); show('password-field', m !== 'forgot'); show('confirm-field', twice); show('forgot-link', m === 'signin');
+  $('auth-title').textContent = MODES[m].title; $('auth-submit').textContent = MODES[m].button;
+  const note = m === 'reset' && recovery ? `For ${recovery.email}` : MODES[m].note ?? '';
+  $('auth-note').textContent = note; show('auth-note', note);
+  $('switch-link').textContent = m === 'signin' ? 'New to Gamma? Sign up' : m === 'signup' ? 'Have an account? Sign in' : 'Back to sign in';
+  $('auth-password-label').textContent = m === 'reset' ? 'New password' : 'Password';
+  $('auth-password').autocomplete = twice ? 'new-password' : 'current-password';
+  $('auth-password').value = ''; $('auth-confirm').value = '';
+  authSay('');
+}
+$('tab-signin').addEventListener('click', () => setMode('signin'));
+$('tab-signup').addEventListener('click', () => setMode('signup'));
+$('forgot-link').addEventListener('click', () => { setMode('forgot'); $('auth-email').focus(); });
+$('switch-link').addEventListener('click', () => {
+  const leaving = mode; recovery = null; setMode(mode === 'signin' ? 'signup' : 'signin');
+  if (leaving === 'reset' && auth.session) enterApp();          // was signed in before opening the link
+});
 $('auth-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const email = $('auth-email').value.trim(), password = $('auth-password').value;
-  const status = $('auth-status');
-  if (!/^\S+@\S+\.\S+$/.test(email)) { status.className = 'status bad'; status.textContent = 'Enter a valid email address.'; return; }
-  if (password.length < 8) { status.className = 'status bad'; status.textContent = 'Use a password with at least 8 characters.'; return; }
-  if (signUpMode && password !== $('auth-confirm').value) { status.className = 'status bad'; status.textContent = 'Your passwords must match.'; return; }
-  await run($('auth-submit'), status, async () => {
-    if (signUpMode) {
-      const r = await auth.signUp(email, password);
-      if (r === 'confirm-email') { setMode(false); $('auth-password').value = ''; status.className = 'status good'; status.textContent = 'Check your email to confirm your account, then sign in here. If you already had an account, just sign in.'; return; }
+  if (mode !== 'reset' && !/^\S+@\S+\.\S+$/.test(email)) return authSay('Enter a valid email address.', 'bad');
+  if (mode !== 'forgot' && password.length < 8) return authSay('Use a password with at least 8 characters.', 'bad');
+  if ((mode === 'signup' || mode === 'reset') && password !== $('auth-confirm').value) return authSay('Your passwords must match.', 'bad');
+  await run($('auth-submit'), $('auth-status'), async () => {
+    if (mode === 'forgot') {
+      await auth.forgot(email);
+      return authSay(`If ${email} has an account, a reset link is on its way. Check your spam folder too. Open the link, choose a new password, then sign in here.`, 'good');
+    }
+    if (mode === 'reset') {
+      const who = recovery.email;
+      await auth.setPassword(recovery.token, password); recovery = null; resetSession();
+      try { await auth.signIn(who, password); } catch { setMode('signin'); $('auth-email').value = who; return authSay('Your password was changed. Sign in with the new one.', 'good'); }
+      toast('Your password was changed.');
+    } else if (mode === 'signup') {
+      if (await auth.signUp(email, password) === 'confirm-email') { setMode('signin'); return authSay('Check your email to confirm your account, then sign in here. If you already had an account, just sign in.', 'good'); }
     } else await auth.signIn(email, password);
-    $('auth-password').value = ''; $('auth-confirm').value = '';
+    setMode('signin');
     await enterApp();
   });
 });
@@ -957,7 +1037,8 @@ if (window.GammaApp) {
 if (window.GammaBoard) $('about')?.remove();      // the introduction is for the website
 
 (async function start() {
-  // Email confirmation links come back with tokens in the address. Drop them: sign-in stays manual.
+  // Emailed links come back with tokens in the address. Take them out of it at once; only a password reset uses them.
+  const link = new URLSearchParams(location.hash.slice(1));
   if (/access_token|error_description/.test(location.hash) || /[?&]code=/.test(location.search)) history.replaceState(null, '', location.pathname);
   try {
     const res = await fetch('config.json', { cache: 'no-store' });
@@ -978,5 +1059,14 @@ if (window.GammaBoard) $('about')?.remove();      // the introduction is for the
     $('auth-submit').disabled = true;
     return;
   }
-  if (auth.session) await enterApp(); else showAuth();
+  if (link.get('type') === 'recovery' && link.get('access_token')) {
+    showAuth();
+    try { recovery = { token: link.get('access_token'), email: (await auth.whose(link.get('access_token'))).email }; setMode('reset'); }
+    catch (e) { setMode('forgot'); authSay(e.message, 'bad'); }
+    return;
+  }
+  if (auth.session) return enterApp();
+  showAuth();
+  if (link.get('error') || link.get('error_description')) { setMode('forgot'); authSay('This link has expired or was already used. If you forgot your password, ask for a new link here.', 'bad'); }
+  else if (link.get('type') === 'signup') authSay('Your email is confirmed. Sign in to continue.', 'good');
 })();

@@ -13,12 +13,17 @@ const shots = process.argv[2] && path.resolve(process.argv[2]); if (shots) fs.mk
 const { QEMU, SIM_FIRMWARE } = process.env;
 
 // ---- fake Supabase, reached by the browser over http and by the Worker through the test network
+const mails = [], wiped = [], resets2 = new Map();
 const users = new Map(), tokens = new Map(); let n = 0;
 const session = (u) => { const t = `h.${Buffer.from(JSON.stringify({ n: ++n, amr: [{ method: 'password' }] })).toString('base64url')}.sig`; tokens.set(t, u); return { access_token: t, refresh_token: 'r', expires_in: 3600, user: u }; };
 const sb = http.createServer(async (req, res) => {
   let raw = ''; for await (const c of req) raw += c; const body = raw ? JSON.parse(raw) : {};
-  const send = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' }); res.end(code === 204 ? undefined : JSON.stringify(o)); };
-  if (req.method === 'OPTIONS' || req.url.includes('/logout')) return send(204);
+  const send = (code, o) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' }); res.end(code === 204 ? undefined : JSON.stringify(o)); };
+  if (req.method === 'OPTIONS') return send(204);
+  const bearer = (req.headers.authorization ?? '').slice(7);
+  if (req.url.includes('/logout')) { if (req.url.includes('global')) wiped.push(bearer); return send(204); }
+  if (req.url.includes('/recover')) { mails.push({ email: body.email, to: new URL(req.url, 'http://x').searchParams.get('redirect_to') }); return send(200, {}); }
+  if (req.url.endsWith('/user')) { const who = resets2.get(bearer); if (!who) return send(403, { msg: 'invalid JWT: token is expired' }); if (req.method === 'PUT') users.get(who).pw = body.password; return send(200, { id: users.get(who).id, email: who }); }
   if (req.url.includes('/signup')) { const u = { id: 'u' + users.size, email: body.email }; users.set(body.email, { ...u, pw: body.password }); return send(200, body.email.startsWith('confirm') ? u : session(u)); }
   const u = users.get(body.email); return u && u.pw === body.password ? send(200, session({ id: u.id, email: u.email })) : send(400, { error_description: 'Invalid login credentials' });
 }).listen(0, '127.0.0.1'); await new Promise((r) => sb.once('listening', r));
@@ -60,7 +65,7 @@ relay.on('connection', (w) => { usbSocket = w; w.on('message', async (d, bin) =>
 const browser = await chromium.launch({ args: ['--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }); const errors = []; let step = '';
 const ok = (m) => console.log('  ok  ' + m);
 try {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 } });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true });
   if (QEMU) await ctx.addInitScript(({ port }) => {        // what UsbBridge.java provides, backed by the emulator
     const emit = (e) => window.gammaUsbEvent?.(e); let w; let flashed = 0, rts = 0;
     const open = () => new Promise((r) => { if (w?.readyState === 1) return r(); w = new WebSocket(`ws://127.0.0.1:${port}`); w.binaryType = 'arraybuffer'; w.onopen = r;
@@ -127,8 +132,26 @@ try {
   ok('AI acts on the board; board chat appears on the phone; history survives a reload');
   step = 'layout'; for (const r of ['home', 'ask', 'things', 'configure', 'firmware', 'boards', 'settings', 'account']) { await go(r); await sleep(80); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), r + ' scrolls sideways'); assert.ok(!/\b(null|undefined|NaN)\b/.test(await page.innerText('#view')), r + ' shows a raw value'); } ok('all pages fit a phone, no stray values');
   await page.setViewportSize({ width: 1200, height: 800 }); await go('things'); assert.equal(await page.isVisible('#menu-btn'), false); await shot('09-desktop'); await page.setViewportSize({ width: 390, height: 800 });
-  step = 'offline'; board.close(); await see('.banner:has-text("offline")'); assert.ok(await page.locator('input[aria-label="Beta"]').isDisabled()); ok('offline board is shown live');
+  step = 'pull'; const cdp = await ctx.newCDPSession(page); const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const pull = async (dist, x = 195, y0 = 130, dx = 0) => { await touch('touchStart', x, y0); for (let i = 1; i <= 10; i++) { await touch('touchMove', x + dx * i / 10, y0 + dist * i / 10); await sleep(12); } };
+  const asks = []; page.on('request', (r) => { if (r.url().endsWith('/v1/boards')) asks.push(r.url()); }); const asked = async () => { await sleep(150); const c = asks.length; asks.length = 0; return c; };
+  await go('things'); await see('text=Beta'); await asked();
+  await pull(60); await touch('touchEnd'); assert.equal(await asked(), 0, 'a short pull does nothing'); await pull(200, 60, 130, 260); await touch('touchEnd'); assert.equal(await asked(), 0, 'a sideways swipe does nothing');
+  await pull(220); await see('.pull.ready'); await shot('18-pull'); await touch('touchEnd'); await see('.pull.spin'); await sleep(200); await shot('19-pull-spin'); assert.equal(await asked(), 1); await page.waitForFunction(() => document.getElementById('pull').className === 'pull');
+  await page.evaluate(() => scrollTo(0, 60)); if (await page.evaluate(() => scrollY)) { await pull(220); await touch('touchEnd'); assert.equal(await asked(), 0, 'scrolling up is not a refresh'); }
+  await go('ask'); await see('.msg'); await page.fill('#ask-input', 'half written'); await asked(); await pull(220, 60, 75); await touch('touchEnd'); await sleep(900); assert.equal(await asked(), 1); assert.equal(await page.inputValue('#ask-input'), 'half written'); assert.ok(await page.locator('.msg').count()); await page.fill('#ask-input', '');
+  await go('firmware'); await asked(); await pull(220); await touch('touchEnd'); assert.equal(await asked(), 0, 'never on the firmware page'); ok('pull down refreshes; short, sideways and scrolling moves do not; typed text is kept');
+  step = 'offline'; await go('things'); board.close(); await see('.banner:has-text("offline")'); assert.ok(await page.locator('input[aria-label="Beta"]').isDisabled()); ok('offline board is shown live');
   step = 'sign out'; await go('account'); await page.click('button:has-text("Sign out")'); await see('#auth-screen:not(.hidden)'); await page.fill('#auth-email', 'izah@example.com'); await page.fill('#auth-password', 'wrong password'); await page.click('#auth-submit'); await see('text=Wrong email or password'); await page.fill('#auth-password', 'long enough pw'); await page.click('#auth-submit'); await see('#shell:not(.hidden)'); ok('sign out and in');
+  step = 'forgot'; await go('account'); await page.click('button:has-text("Sign out")'); await see('#forgot-link'); await page.click('#switch-link'); await see('h1:has-text("Create your account")'); await see('#confirm-field'); await page.click('#switch-link'); await see('h1:has-text("Sign in")'); await shot('20-sign-in');
+  await page.click('#forgot-link'); await see('h1:has-text("Forgot your password?")'); assert.equal(await page.isVisible('#auth-password'), false); await page.fill('#auth-email', 'nonsense'); await page.click('#auth-submit'); await see('text=Enter a valid email'); assert.equal(mails.length, 0);
+  await page.fill('#auth-email', 'izah@example.com'); await page.click('#auth-submit'); await see('.status.good:has-text("reset link is on its way")'); assert.deepEqual(mails, [{ email: 'izah@example.com', to: s.base + '/' }]); await shot('21-forgot');
+  resets2.set('mail-token', 'izah@example.com'); const visit = async (hash) => { await page.goto('about:blank'); await page.goto(`${s.base}/#${hash}`); };
+  await visit('error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired'); await see('.status.bad:has-text("expired or was already used")');
+  await visit('access_token=old-token&refresh_token=r&type=recovery'); await see('.status.bad:has-text("This link has expired")'); await see('h1:has-text("Forgot your password?")');
+  await visit('access_token=mail-token&refresh_token=r&type=recovery'); await see('h1:has-text("Choose a new password")'); await see('text=For izah@example.com'); assert.ok(!page.url().includes('mail-token'), 'the token leaves the address bar'); assert.ok(!(await page.evaluate(() => JSON.stringify(localStorage))).includes('mail-token')); await shot('22-reset');
+  await page.fill('#auth-password', 'brand new pw'); await page.fill('#auth-confirm', 'brand new xx'); await page.click('#auth-submit'); await see('text=must match'); await page.fill('#auth-confirm', 'brand new pw'); await page.click('#auth-submit'); await see('text=Welcome to Gamma'); await see('.toast:has-text("password was changed")'); assert.deepEqual(wiped, ['mail-token'], 'signed out everywhere else');
+  await go('account'); await page.click('button:has-text("Sign out")'); await page.fill('#auth-email', 'izah@example.com'); await page.fill('#auth-password', 'long enough pw'); await page.click('#auth-submit'); await see('text=Wrong email or password'); await page.fill('#auth-password', 'brand new pw'); await page.click('#auth-submit'); await see('#shell:not(.hidden)'); ok('forgot password: email asked for, old links refused, new password works and the old one does not');
   assert.deepEqual(errors.filter((e) => !/Failed to load resource/.test(e)), []); ok('no browser errors under the production security policy'); console.log('\nAll steps passed');
 } catch (e) { console.error(`\nFAILED at "${step}":`, e.message); console.error(errors); if (shots) { const p = browser.contexts()[0]?.pages()[0]; await p?.screenshot({ path: path.join(shots, 'failure.png') }); console.error('LOG', resets, await p?.locator('.log').textContent({ timeout: 500 }).catch(() => '')); console.error((await p?.innerText('#view').catch(() => ''))?.slice(0, 600)); } process.exitCode = 1; }
 finally { chip?.kill(); fs.rmSync(flashFile, { force: true }); fs.rmSync(appDir, { recursive: true, force: true }); await browser.close(); process.exit(process.exitCode ?? 0); }
