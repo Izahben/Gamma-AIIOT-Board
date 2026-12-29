@@ -10,6 +10,7 @@
 #include "display.h"
 #include "net.h"
 #include "settings.h"
+#include "talk.h"
 #include "usb_link.h"
 #include "voice.h"
 #include "web_assets.h"   // generated from web/ by scripts/embed_web.py
@@ -213,12 +214,25 @@ static void wifiLoop() {
 
 // ---------- screen ----------
 
+static uint32_t lastBusy = 0;             // when somebody last talked to the board or pressed something
+
 static void screenLoop() {
   static uint32_t last = 0;
+  if (cloud::paired() || talk::active()) {
+    face::Scene s;
+    static String foot;
+    if (talk::scene(s)) { if (talk::active()) lastBusy = millis(); }
+    else if (millis() - lastBusy > 180000) s.mood = face::ASLEEP;          // dozes off after three quiet minutes
+    else {
+      String room = climate::line();
+      foot = room.length() && (millis() / 6000) % 2 ? room : "Say \"" + voice::name() + "\"";
+      s.foot = foot.c_str();
+    }
+    return display::scene(s);
+  }
   if (millis() - last < 300) return;
   last = millis();
   if (cloud::pairingCode().length()) return display::code(cloud::pairingCode());
-  if (cloud::paired()) return display::show(cloud::boardName(), "Online", climate::line(), GAMMA_FW_VERSION);
   if (net::connected() && cloud::problem().length()) return display::show("Cannot reach Gamma", cloud::problem(), cloud::problemHint(), "Try " + String(cloud::tries()) + ", still trying");
   if (net::connected()) return display::show("Gamma", "Connecting to", "the Gamma server...");
   if (apOn) return display::show(apName(), "Password: " + settings.apPass, "Join, then open", "192.168.4.1/setup");
@@ -246,7 +260,7 @@ static void inputTask(void*) {
 static void inputLoop() {
   InputEvent e;
   while (xQueueReceive(inputEvents, &e, 0)) {
-    if (e.type[0]) { cloud::event(e.type, e.text); display::flash(e.text, 1200); }
+    if (e.type[0]) { lastBusy = millis(); cloud::event(e.type, e.text); display::flash(e.text, 1200); }
     cloud::pushState();
   }
 }
@@ -281,11 +295,11 @@ void loop() {
   climate::loop();
   if (voice::changed()) cloud::pushState();
   if (voice::heard()) {
-    voice::beep();
-    display::flash("I heard " + voice::name() + "!", 2000);
-    cloud::event("wake", "The board heard \"" + voice::name() + "\"");
+    lastBusy = millis();
+    talk::wake();
     cloud::pushState();
   }
+  talk::loop();
   screenLoop();
   display::loop();
   delay(2);

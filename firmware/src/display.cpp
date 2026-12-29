@@ -9,7 +9,7 @@ extern DeviceStore devices;
 namespace display {
 static U8G2_SH1106_128X64_NONAME_F_HW_I2C* oled = nullptr;
 static String page[4];
-static bool   isCode = false;
+static bool   isCode = false, isFace = false;
 static uint32_t flashUntil = 0;
 
 static bool present(int addr) { Wire.beginTransmission(addr); return Wire.endTransmission() == 0; }
@@ -34,8 +34,10 @@ bool ready() { return oled != nullptr; }
 static void center(const char* text, int y) { oled->drawStr((128 - oled->getStrWidth(text)) / 2, y, text); }
 
 static void draw() {
-  if (!oled) return;
+  if (!oled || isFace) return;
   oled->clearBuffer();
+  oled->setFontMode(0);
+  oled->setDrawColor(1);
   if (isCode) {
     oled->setFont(u8g2_font_6x10_tf);
     center("Enter in the Gamma app", 9);
@@ -52,17 +54,29 @@ static void draw() {
 }
 
 void show(const String& title, const String& a, const String& b, const String& c) {
-  if (!isCode && page[0] == title && page[1] == a && page[2] == b && page[3] == c) return;
-  isCode = false;
+  if (!isCode && !isFace && page[0] == title && page[1] == a && page[2] == b && page[3] == c) return;
+  isCode = isFace = false;
   page[0] = title; page[1] = a; page[2] = b; page[3] = c;
   if (!flashUntil) draw();
 }
 
 void code(const String& c) {
-  if (isCode && page[0] == c) return;
-  isCode = true;
+  if (isCode && !isFace && page[0] == c) return;
+  isCode = true; isFace = false;
   page[0] = c;
   if (!flashUntil) draw();
+}
+
+void scene(const face::Scene& s) {
+  static uint32_t last = 0;
+  static uint8_t shown[1024];
+  isFace = true;
+  if (!oled || flashUntil || millis() - last < 70) return;                // 14 pictures a second
+  last = millis();
+  face::draw(oled->getU8g2(), s, last);
+  if (!memcmp(shown, oled->getBufferPtr(), sizeof shown)) return;         // sending takes 25 ms: skip it when nothing moved
+  memcpy(shown, oled->getBufferPtr(), sizeof shown);
+  oled->sendBuffer();
 }
 
 void flash(const String& text, uint32_t ms) {

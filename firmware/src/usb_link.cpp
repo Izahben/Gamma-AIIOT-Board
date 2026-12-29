@@ -8,6 +8,7 @@
 #include "display.h"
 #include "net.h"
 #include "settings.h"
+#include "talk.h"
 #include "voice.h"
 
 void applyWifi();   // main.cpp
@@ -80,6 +81,12 @@ static void handle(Stream& io, const String& line) {
     out["sda"] = settings.pin("oled_sda"); out["scl"] = settings.pin("oled_scl");
     cloud::pushState();
 #ifdef GAMMA_NO_RADIO
+  } else if (cmd == "tape") {
+    voice::playTape();
+    out["ok"] = true;
+  } else if (cmd == "wake") {
+    talk::wake();
+    out["ok"] = true;
   } else if (cmd == "block") {
     cloud::blockUsualAddress();
     out["ok"] = true;

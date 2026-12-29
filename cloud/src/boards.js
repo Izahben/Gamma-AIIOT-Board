@@ -134,10 +134,32 @@ export function createBoardService({ db, hub, now = () => Date.now() }) {
     return reply;
   }
 
+  // Create or change a device. Throws BoardError with a sentence for the user.
+  async function addDevice(id, { gpio, name, type, action, target }) {
+    const state = getState(id), clean = typeof name === 'string' ? name.trim() : '';
+    if (state?.climate?.name.toLowerCase() === clean.toLowerCase()) throw new BoardError(`Name '${clean}' is already used`);
+    if (!int(gpio, 0, 48) || !/^[A-Za-z0-9 _-]{1,23}$/.test(clean) || !['led', 'relay', 'servo', 'button', 'switch'].includes(type)) {
+      throw new BoardError('Check the name (letters, digits, spaces, _ or -), pin and type.');
+    }
+    const args = { gpio, name: clean, type };
+    if (type === 'button' || type === 'switch') {
+      args.action = action ?? 'none';
+      if (!ACTIONS.includes(args.action)) throw new BoardError('That rule is not valid.');
+      if (args.action !== 'none') {
+        const t = (state?.devices ?? []).find((d) => d.gpio === target);
+        if (!t || (t.type !== 'led' && t.type !== 'relay')) throw new BoardError('Choose an LED or relay for this rule to control.');
+        args.target = target;
+      }
+    }
+    const pin = Object.entries(state?.pins ?? {}).find(([, v]) => v === gpio);
+    if (pin) throw new BoardError(`GPIO ${gpio} is used by the board itself (${pin[0]}). Change it under Hardware pins or pick another pin.`);
+    await command(id, 'upsert', args);
+  }
+
   function trace(id, kind, name, detail, ms = null) {
     q.addTrace.run(now(), id, kind, name, detail, ms);
     q.trimTraces.run(id, id);
   }
 
-  return { getState, saveState, patchServo, command, pickChat, addExchange, trace, ownerOf };
+  return { getState, saveState, patchServo, command, addDevice, pickChat, addExchange, trace, ownerOf };
 }

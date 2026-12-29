@@ -13,6 +13,8 @@ namespace cloud {
   String problem();                     // why the last try failed, for the screen (21 letters a line), "" while fine
   String problemHint();
   uint32_t tries();
+  void sound(uint8_t* frame, size_t len);                // the microphone, during a conversation
+  void talk(const char* act);                            // start, played, interrupt or stop
   String address();                     // the server address in use
 #ifdef GAMMA_NO_RADIO
   void blockUsualAddress();             // for the automatic test

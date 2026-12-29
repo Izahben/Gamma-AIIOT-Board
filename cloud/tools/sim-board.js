@@ -27,6 +27,7 @@ export class SimBoard {
     this.devices = [];
     this.pins = { mic_sck: 4, mic_ws: 5, mic_sd: 6, amp_bclk: 7, amp_lrc: 8, amp_din: 9, oled_sda: 10, oled_scl: 11, batt_adc: 1, sensor_sda: null, sensor_scl: null };
     this.climate = null;
+    this.talkLog = [];
     this.voice = { on: true, word: 'Gamma', sensitivity: 2, volume: 60, status: 'listening', level: 40, wakes: 0 };
     this.plugged = { chip: 'BME280', tempC: 28.4, humidity: 61, pressure: 1008.2 };   // what is wired up; null = nothing
     this.hw = { batteryFitted: true, batteryRatio: 2 };
@@ -73,11 +74,13 @@ export class SimBoard {
       this.ws = ws;
       let welcomed = false;
       ws.on('open', () => ws.send(JSON.stringify({ t: 'hello', ...this.identity, fw: this.fw, state: this.fullState() })));
-      ws.on('message', (data) => {
+      ws.on('message', (data, binary) => {
+        if (binary) { this.talkLog.push({ audio: data.length }); return; }
         if (data.toString() === 'pong') return;
         const msg = JSON.parse(data.toString());
         if (msg.t === 'welcome') { welcomed = true; this.clockOffset = msg.time - Date.now(); this.paired = msg.paired; resolve(msg); }
         else if (msg.t === 'cmd') this.#handle(msg);
+        else if (['talk', 'cap', 'face'].includes(msg.t)) { this.talkLog.push(msg); this.onTalk?.(msg); }
         else if (msg.t === 'reply') { this.pending.get(msg.rid)?.(msg); this.pending.delete(msg.rid); }
         else if (msg.t === 'paired') { this.paired = true; this.log('paired'); }
         else if (msg.t === 'unpaired') { this.paired = false; this.log('unpaired'); this.onUnpaired?.(); }
@@ -87,6 +90,10 @@ export class SimBoard {
       ws.on('error', (err) => { if (!welcomed) reject(err); });
     });
   }
+
+  // A spoken conversation: start it, send microphone frames (see src/adpcm.js), and read talkLog.
+  talk(act) { this.ws.send(JSON.stringify({ t: 'talk', act })); }
+  sound(frame) { this.ws.send(frame); }
 
   // Send what the user "said" to the board and wait for the AI's answer.
   say(text) {

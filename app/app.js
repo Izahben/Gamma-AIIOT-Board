@@ -522,7 +522,7 @@ function boardVoice(v) {
   return [h('div', { class: 'card' }, h('div', { class: 'row' }, on, h('label', { for: 'bv-on', class: 'grow' }, `Listen for "${v.word}"`)),
     h('p', { class: 'hint', id: 'board-hears' }), wordForm, h('div', { class: 'field' }, h('label', { for: 'bv-sens' }, 'Sensitivity'), sens),
     h('div', { class: 'field' }, h('label', { for: 'bv-vol' }, 'Speaker volume'), vol), st,
-    h('p', { class: 'hint' }, 'The board waits for the word on its own chip; no sound leaves it. It beeps when it hears you. Talking with it comes next.'))];
+    h('p', { class: 'hint' }, 'The board waits for the word on its own chip. After you say it, what you say is sent to the AI until the conversation ends, and only the words are kept, in Ask Gamma.'))];
 }
 
 const GPIO_LABEL = { mic_sck: 'Mic clock (SCK)', mic_ws: 'Mic word select (WS)', mic_sd: 'Mic data (SD)',

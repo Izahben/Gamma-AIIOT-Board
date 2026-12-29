@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Miniflare, Response as MfResponse } from 'miniflare';
+import { Miniflare, Response as MfResponse, fetch as mfFetch } from 'miniflare';
 import WebSocket from 'ws';
 import { SimBoard } from '../tools/sim-board.js';
 
@@ -23,7 +23,7 @@ export const lastRole = (b) => b.messages.at(-1).role;
 export const scripted = (name, args, final) => (b) => (lastRole(b) === 'tool' ? text(final) : toolCall(name, args));
 
 // ai: { providerName: (body) => message | {status, retryAfter} }
-export async function startServer({ ai = {}, bindings = {}, supabase, appDir, hears } = {}) {
+export async function startServer({ ai = {}, bindings = {}, supabase, appDir, hears, port } = {}) {
   const log = Object.fromEntries(Object.keys(ai).map((k) => [k, []]));
   const outboundService = async (req) => {
     const u = new URL(req.url);
@@ -32,6 +32,7 @@ export async function startServer({ ai = {}, bindings = {}, supabase, appDir, he
       const user = USERS[(req.headers.get('authorization') ?? '').slice(7)];
       return user ? MfResponse.json(user) : MfResponse.json({}, { status: 401 });
     }
+    if (u.hostname === 'qwen.test') return mfFetch(bindings.QWEN_FAKE.replace('ws:', 'http:'), { headers: { Upgrade: 'websocket', Authorization: req.headers.get('authorization') } });
     const name = u.hostname.replace('.ai.test', '');
     if (ai[name]) {
       const body = await req.json(); log[name].push(body);
@@ -57,7 +58,7 @@ export async function startServer({ ai = {}, bindings = {}, supabase, appDir, he
     outboundService,
   };
   // Stands in for Workers AI: "hears" the given words, and repeats the hint it was given when hears is '(hint)'.
-  const mf = new Miniflare({ workers: [main, ...(hears ? [{ name: 'ai', modules: true, compatibilityDate: '2026-07-15', script: `import { WorkerEntrypoint } from 'cloudflare:workers';
+  const mf = new Miniflare({ ...(port ? { port } : {}), workers: [main, ...(hears ? [{ name: 'ai', modules: true, compatibilityDate: '2026-07-15', script: `import { WorkerEntrypoint } from 'cloudflare:workers';
     export default { fetch() { return new Response('') } };
     export class Speech extends WorkerEntrypoint { run(model, input) { return { text: ${JSON.stringify(hears)} === '(hint)' ? input.initial_prompt + ' ' + input.audio.length : ${JSON.stringify(hears)} }; } }` }] : [])] });
   const base = String(await mf.ready).replace(/\/$/, '').replace('localhost', '127.0.0.1');

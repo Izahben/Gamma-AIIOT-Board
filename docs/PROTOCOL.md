@@ -105,3 +105,20 @@ Live updates: `wss://HOST/v1/ws`, first message `{"t":"auth","token":"…"}`.
 `voice` command: `{"on":true,"sensitivity":2,"volume":60,"word":"Jarvis","sounds":["qnRVgS"],"sure":0.06}` (all optional; `sounds` and `sure`
 come with `word`). The state then holds `"voice":{"on":true,"word":"Jarvis","sensitivity":2,"volume":60,"status":"listening","level":40,"wakes":3}`.
 The board sends the event `wake` when it hears the word. Sound never leaves the board for this.
+
+### Spoken conversation
+
+After the wake word the board sends `{"t":"talk","act":"start"}` and then its microphone as binary messages: IMA ADPCM, 16 kHz mono,
+1024 samples each (`cloud/src/adpcm.js`, `firmware/src/adpcm.cpp`). The server streams them to Qwen and sends back:
+
+| Message | Meaning |
+|---|---|
+| `{"t":"talk","s":"hear"}` / `"think"` / `"speak"` / `"said"` | somebody speaks / the sentence ended / the answer starts / all of it was sent |
+| `{"t":"cap","who":"you","text":"..."}`, `"who":"gamma"` | words for the screen; Gamma's arrive in pieces between the sound they belong to |
+| `{"t":"face","f":"happy"}` | expression: see `cloud/src/mood.js` |
+| binary | the answer's voice, same format |
+| `{"t":"talk","s":"again","text":"..."}` | nothing was heard, listening once more |
+| `{"t":"talk","s":"end","why":"sleep"}` | the conversation is over: `sleep`, `bye`, `quiet`, `long` or `error` with a `text` |
+
+The board answers `played` when its speaker is done (it then listens for a follow-up), `interrupt` when the wake word is said while it
+speaks, or `stop`. Sound is never stored.

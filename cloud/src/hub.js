@@ -55,6 +55,7 @@ export class Hub {
     for (const [cid, p] of this.pending) if (p.board === id) { clearTimeout(p.timer); this.pending.delete(cid); p.reject(new BoardOffline()); }
   }
   sendToBoard(id, obj) { try { this.#board(id)?.send(JSON.stringify(obj)); } catch { /* closing */ } }
+  sendAudio(id, bytes) { try { this.#board(id)?.send(bytes); } catch { /* closing */ } }
   pushToUser(userId, event) {
     if (!userId) return;
     const text = JSON.stringify(event);

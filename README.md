@@ -32,7 +32,8 @@ Gamma is an AI-powered IoT platform designed to let users interact with connecte
 - [x] Local control page on the board's own Wi-Fi when there is no internet
 - [x] Voice page: talk to Gamma from the website or the app
 - [x] The board wakes up when you say "Gamma" (recognised on the chip)
-- [ ] Full conversations through the board's microphone and speaker
+- [x] Spoken conversations through the board's microphone and speaker, with an animated face and captions on its screen
+- [x] Set up devices by asking ("create an LED on pin 12 called Beta")
 - [x] BMP280 or BME280 temperature sensor (I2C), read live by the AI
 
 ## Get started

@@ -24,9 +24,8 @@ const finish = () => {
     else if (hits.length) { wrong++; console.log(`  mistaken "${c.text}"  ${c.voice}  ${hits[0].text}`); }
   }
   console.log(`caught ${caught} of ${wanted}, mistaken ${wrong} of ${clips.length - wanted}`);
-  // The voices come out slightly different on every run: 14 to 17 of 19 caught over seven runs of the same firmware.
-  // This limit is for finding a broken wake word, not for judging its quality.
-  process.exit(caught >= wanted * 0.6 && wrong <= 4 ? 0 : 1);
+  // Fresh recordings (make_audio.py) vary a lot: 11 to 17 of 19. The stored one (unpack_clips.py) always gives 15 and 1.
+  process.exit(caught >= wanted * 0.72 && wrong <= 2 ? 0 : 1);
 };
 readline.createInterface({ input: chip.stdout }).on('line', (l) => {
   if (word && !told && /@\{/.test(l)) { told = true; wakes.length = raw.length = 0; return; }

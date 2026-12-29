@@ -43,9 +43,13 @@ jobs:
           node cloud/tools/board-check.mjs "$RUNNER_TEMP/qemu/bin/qemu-system-xtensa" firmware/.pio/build/emulator
       - name: Say "Gamma" to an emulated board
         run: |
-          sudo apt-get install -y -qq libttspico-utils flite espeak-ng sox > /dev/null
-          python3 firmware/test/make_audio.py "$RUNNER_TEMP/audio"
+          sudo apt-get install -y -qq libttspico-utils sox > /dev/null
+          python3 firmware/test/unpack_clips.py "$RUNNER_TEMP/audio"
           node cloud/tools/voice-check.mjs "$RUNNER_TEMP/qemu/bin/qemu-system-xtensa" firmware/.pio/build/emulator "$RUNNER_TEMP/audio"
+      - name: Hold a conversation with an emulated board
+        run: |
+          npm ci --prefix cloud > /dev/null
+          node cloud/tools/talk-check.mjs "$RUNNER_TEMP/qemu/bin/qemu-system-xtensa" firmware/.pio/build/emulator
 
   android:
     runs-on: ubuntu-latest

@@ -8,6 +8,7 @@
 #include "display.h"
 #include "net.h"
 #include "settings.h"
+#include "talk.h"
 #include "voice.h"
 
 extern DeviceStore devices;
@@ -58,6 +59,14 @@ struct Link : WebSocketsClient {
       }
       if (address == none) address = usual;
     }
+#ifdef GAMMA_NO_RADIO
+    if (!_client.isSSL) {                                    // the test's own server on this computer
+      _client.tcp = new NetworkClient();
+      if (_client.tcp->connect(lookup(_host.c_str()), _port)) return connectedCb();
+      delete _client.tcp; _client.tcp = nullptr; address = none;
+      return failed("No answer from", _host);
+    }
+#endif
     _client.ssl = new NetworkClientSecure();
     _client.tcp = _client.ssl;
     _client.ssl->setCACertBundle(_CA_bundle, _CA_bundle_size);
@@ -185,6 +194,8 @@ static void message(const char* text, size_t len) {
     isPaired = true; code = "";
     name = m["name"] | "Gamma";
     display::flash("Linked to your account");
+  } else if (t == "talk" || t == "cap" || t == "face") {
+    talk::message(m);
   } else if (t == "name") {
     name = m["name"] | "Gamma";
   } else if (t == "unpaired") {
@@ -215,6 +226,8 @@ static void onEvent(WStype_t type, uint8_t* payload, size_t len) {
     ws.setReconnectInterval(retry + esp_random() % 1000);
   } else if (type == WStype_TEXT) {
     message((const char*)payload, len);
+  } else if (type == WStype_BIN) {
+    talk::audio(payload, len);
   }
 }
 
@@ -227,6 +240,9 @@ void begin() {
   static String headers;
   headers = "X-Gamma-Board: " + settings.id;
   ws.setExtraHeaders(headers.c_str());
+#ifdef GAMMA_NO_RADIO
+  if (settings.host == "10.0.2.2") { ws.begin(settings.host.c_str(), 8787, "/v1/board/ws", ""); return; }
+#endif
   ws.beginSslWithBundle(settings.host.c_str(), 443, "/v1/board/ws", caBundleStart, caBundleEnd - caBundleStart, "");
 }
 
@@ -241,7 +257,8 @@ void loop() {
   if (!started) return;
   if (wantRestart) { wantRestart = false; restart(); return; }
   if (!net::connected()) { if (linkUp) ws.disconnect(); return; }
-  ws.loop();
+  // During a conversation many small messages arrive: read several each time round.
+  for (int i = talk::active() ? 8 : 1; i > 0; i--) ws.loop();
   if (!linkUp) return;
   uint32_t now = millis();
   if (now - lastPing > 25000) { lastPing = now; ws.sendTXT("ping"); }
@@ -266,6 +283,13 @@ String address() { return ws.address.toString(); }
 #ifdef GAMMA_NO_RADIO
 void blockUsualAddress() { ws.blockUsual(); wantRestart = true; }
 #endif
+void sound(uint8_t* frame, size_t len) { if (linkUp) ws.sendBIN(frame, len); }
+void talk(const char* act) {
+  if (!linkUp) return;
+  JsonDocument doc;
+  doc["t"] = "talk"; doc["act"] = act;
+  send(doc);
+}
 void pushState() { wantState = true; }
 void event(const String& n, const String& text) {
   if (!linkUp) return;

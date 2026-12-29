@@ -2,7 +2,10 @@
 #include <ESP_I2S.h>
 #include <Preferences.h>
 #include <esp_partition.h>
+#include <freertos/message_buffer.h>
+#include "adpcm.h"
 #include "settings.h"
+#include "speaker.h"
 extern "C" {
 #include "esp_mn_iface.h"
 #include "esp_mn_models.h"
@@ -30,6 +33,10 @@ static volatile bool    wake = false, stopTask = false, running = false;
 static volatile uint32_t deafUntil = 0, wakes = 0;
 static volatile int     level = 0;                          // loudness of the last second, 0-32767
 static const char* volatile state = "starting";             // shown in the app
+static volatile Job     job = WAKE_WORD;
+static volatile bool    fresh = false;                      // the job changed: forget what was heard before
+static volatile int     blockLoud = 0;                      // loudness of this moment
+static MessageBufferHandle_t frames = nullptr;
 static const esp_mn_iface_t* model = nullptr;
 static model_iface_data_t*   ears  = nullptr;
 
@@ -58,24 +65,29 @@ static bool listen(int16_t* out, int n) {
 #else
 // The emulator has no microphone: it "hears" a recording that the test puts in the spare flash area.
 static uint32_t at = 0, total = 0;
+static volatile bool hold = false;                          // a recording marked so waits for playTape()
 static const esp_partition_t* tape;
 static bool openMic() {
   at = 0;
   tape = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "spiffs");
   esp_partition_read(tape, 0, &total, 4);
-  if (total > 2000000) total = 0;
+  hold = total >> 31; total &= 0x7FFFFFFF;
+  if (total > 2000000) { total = 0; hold = false; }
   return true;
 }
 static void closeMic() {}
 static bool listen(int16_t* out, int n) {
   static bool said = false;
+  // It stands still while the board thinks or speaks, so a recording needs no exact timing.
+  if (hold || job == NOTHING || speaker::playing()) { for (int i = 0; i < n; i++) out[i] = (i & 7) - 4; vTaskDelay(pdMS_TO_TICKS(32)); return true; }
   if (at + n > total && total && !said) { said = true; Serial0.println("heard all"); }
   if (at + n > total) { memset(out, 0, n * 2); vTaskDelay(pdMS_TO_TICKS(32)); return true; }
   esp_partition_read(tape, 4 + at * 2, out, n * 2);
   at += n;
-  vTaskDelay(1);
+  vTaskDelay(job == SPEECH ? pdMS_TO_TICKS(32) : 1);
   return true;
 }
+void playTape() { hold = false; }
 #endif
 
 // ---------------------------------------------------------------- wake word
@@ -112,7 +124,10 @@ static void task(void*) {
   if (!loadWord())  { state = "cannot listen for that word: pick another"; running = false; vTaskDelete(nullptr); return; }
   if (!openMic())   { state = "microphone pins are not set"; running = false; vTaskDelete(nullptr); return; }
   state = "listening";
-  static int16_t sound[512];
+  static int16_t sound[512], pair[1024];
+  static uint8_t frame[FRAME_BYTES];
+  adpcm::State coder; int half = 0;
+  if (!frames) frames = xMessageBufferCreate(24 * (FRAME_BYTES + 4));      // a second and a half
   uint32_t silentBlocks = 0, blocks = 0, sinceClean = 0;
   int64_t energy = 0; int peak = 0, quiet = 0, energyBlocks = 0;
   while (!stopTask) {
@@ -125,7 +140,17 @@ static void task(void*) {
       level = (int)sqrtf((float)energy / (512.0f * energyBlocks)); energy = 0; energyBlocks = 0; peak = 0;
       state = silentBlocks > 60 ? "no sound from the microphone: check its wiring" : "listening";
     }
+    blockLoud = (int)sqrtf((float)e / 512);
+    if (fresh) { fresh = false; model->clean(ears); sinceClean = 0; half = 0; coder = {}; }
     if ((int32_t)(millis() - deafUntil) < 0) { model->clean(ears); sinceClean = 0; continue; }     // our own beep
+    if (job == NOTHING) continue;
+    if (job == SPEECH) {                                    // to the server, 64 ms at a time
+      memcpy(pair + half * 512, sound, sizeof sound);
+      if (half ^= 1) continue;
+      adpcm::encode(coder, pair, 1024, frame);
+      xMessageBufferSend(frames, frame, sizeof frame, 0);
+      continue;
+    }
     esp_mn_state_t s = model->detect(ears, sound);
     sinceClean++;
     if (s == ESP_MN_STATE_DETECTED) {
@@ -153,39 +178,12 @@ static void task(void*) {
   vTaskDelete(nullptr);
 }
 
-// ---------------------------------------------------------------- speaker
+// ---------------------------------------------------------------- for the conversation
 
-void beep() {
-#ifndef GAMMA_NO_RADIO
-  if (!volume) return;
-  int bclk = settings.pin("amp_bclk"), lrc = settings.pin("amp_lrc"), din = settings.pin("amp_din");
-  if (bclk < 0 || lrc < 0 || din < 0) return;
-  static volatile bool busy = false;
-  if (busy) return;
-  busy = true;
-  deafUntil = millis() + 700;
-  xTaskCreate([](void*) {
-    I2SClass amp;
-    amp.setPins(settings.pin("amp_bclk"), settings.pin("amp_lrc"), settings.pin("amp_din"));
-    if (amp.begin(I2S_MODE_STD, RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO)) {
-      static int16_t out[256 * 2];
-      const int length = RATE * 26 / 100;                   // two rising notes, then silence to empty the buffer
-      for (int i = 0; i < length + 2048; i += 256) {
-        for (int k = 0; k < 256; k++) {
-          int t = i + k, half = length / 2, note = t % half;
-          float fade = t >= length ? 0 : min(1.0f, min(note / 200.0f, (half - note) / 600.0f));
-          float f = t < half ? 660 : 990;
-          out[k * 2] = out[k * 2 + 1] = (int16_t)(sinf(2 * PI * f * t / RATE) * fade * volume * 120);
-        }
-        amp.write((uint8_t*)out, sizeof out);
-      }
-      amp.end();
-    }
-    busy = false;
-    vTaskDelete(nullptr);
-  }, "beep", 6144, nullptr, 4, nullptr);
-#endif
-}
+void listenFor(Job j) { if (j == SPEECH && job != SPEECH && frames) xMessageBufferReset(frames); fresh = true; job = j; }
+bool nextFrame(uint8_t* out) { return frames && xMessageBufferReceive(frames, out, FRAME_BYTES, 0) == FRAME_BYTES; }
+float loud() { return min(1.0f, blockLoud / 2500.0f); }
+void beep() { deafUntil = millis() + 260; speaker::beep(volume); }
 
 // ---------------------------------------------------------------- control
 
@@ -194,6 +192,7 @@ void begin() {
   if (!loaded) {
     loaded = true;
     nvs.begin("gamma-voice", false);
+    speaker::setVolume(constrain(nvs.getInt("vol", 60), 0, 100));
     on = nvs.getBool("on", true); sensitivity = constrain(nvs.getInt("sens", 2), 1, 3); volume = constrain(nvs.getInt("vol", 60), 0, 100);
     if (nvs.isKey("word")) { word = nvs.getString("word"); for (int i = 0; i < WAYS; i++) ways[i] = nvs.getString(("way" + String(i)).c_str(), ""); sure = nvs.getFloat("sure", 0.06f); }
   }
@@ -236,6 +235,7 @@ String set(JsonObjectConst in) {
     restart = true;
   }
   if (restart) begin();
+  speaker::setVolume(volume);
   if (louder) beep();                                        // so you hear the new volume
   return "";
 }

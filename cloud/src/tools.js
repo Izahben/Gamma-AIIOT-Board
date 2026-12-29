@@ -17,6 +17,13 @@ export const TOOL_DEFS = [
     { name: { type: 'string', description: 'Exact device name from the device list' }, on: { type: 'boolean', description: 'true for on, false for off' } }, ['name', 'on']),
   fn('set_servo', 'Move a servo motor to an angle from 0 to 180 degrees. Use the exact device name.',
     { name: { type: 'string', description: 'Exact device name from the device list' }, angle: { type: 'integer', description: 'Whole degrees, 0 to 180', minimum: 0, maximum: 180 } }, ['name', 'angle']),
+  fn('add_device', 'Set up a new device on a GPIO pin of the board: an LED, relay, servo, push button or switch. Needs the pin, the type and a name chosen by the user. If the user did not say one of them, ask for it instead of calling this.',
+    { gpio: { type: 'integer', description: 'GPIO pin number, 0 to 48', minimum: 0, maximum: 48 }, type: { type: 'string', description: 'led, relay, servo, button or switch', enum: ['led', 'relay', 'servo', 'button', 'switch'] },
+      name: { type: 'string', description: 'The name the user chose. Never make one up.' },
+      rule: { type: 'string', description: 'Only for a button or switch: what it does to the device in "controls"', enum: ['none', 'on', 'off', 'toggle', 'follow'] },
+      controls: { type: 'string', description: 'Only with a rule: the exact name of the LED or relay it controls' } }, ['gpio', 'type', 'name']),
+  fn('rename_device', 'Give a device another name.', { name: { type: 'string', description: 'Exact current name from the device list' }, new_name: { type: 'string', description: 'The new name the user chose' } }, ['name', 'new_name']),
+  fn('remove_device', 'Remove a device from the board. Only when the user clearly asks to remove or delete that device.', { name: { type: 'string', description: 'Exact device name from the device list' } }, ['name']),
   fn('get_battery', 'Measure the board battery. Returns a status, the voltage and an estimated percentage when the reading is trustworthy.'),
   fn('get_temperature', 'Take a reading now from the temperature sensor wired to the board: the real temperature where the board is, plus humidity and air pressure when the sensor has them.'),
   fn('get_board_status', 'Get the health and setup of the Gamma board and its link to the server: online, last seen, firmware, Wi-Fi signal, uptime, free memory, screen, pins, devices with their pins and button rules, and the temperature sensor.'),
@@ -31,6 +38,10 @@ function findDevice(state, name) {
   if (!wanted) return null;
   return (state?.devices ?? []).find((d) => d.name.toLowerCase() === wanted) ?? null;   // exact match only
 }
+
+// A model likes to invent names such as "LED1". Accept only a name the user really typed, or when they left the choice to it.
+const squash = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const chosenByUser = (name, said) => !said || said.some((t) => squash(t).includes(squash(name))) || /\b(you|any|whatever|anything)\b.*\b(name|choose|pick|decide|call)\b|\b(choose|pick)\b.*\bname\b/i.test(said.at(-1) ?? '');
 
 const boardProblem = (err) => {
   if (err instanceof BoardOffline) return 'The Gamma board is offline.';
@@ -95,6 +106,31 @@ export async function runTool(name, args, ctx) {
       if (!Number.isInteger(args.angle) || args.angle < 0 || args.angle > 180) return { error: 'The angle must be a whole number from 0 to 180.' };
       await svc.command(board.id, 'servo', { gpio: dev.gpio, angle: args.angle });
       return { ok: true, device: dev.name, angle: args.angle };
+    }
+
+    if (name === 'add_device' || name === 'rename_device' || name === 'remove_device') {
+      if (!hub.isOnline(board.id)) return { error: 'The Gamma board is offline, so its devices cannot be changed now.' };
+      const devices = state?.devices ?? [];
+
+      if (name === 'add_device') {
+        const wanted = typeof args?.name === 'string' ? args.name.trim() : '';
+        if (!wanted || !chosenByUser(wanted, ctx.said)) return { error: 'The user has not chosen a name yet. Nothing was created. Ask what the device should be called.' };
+        const taken = devices.find((d) => d.gpio === args.gpio);
+        if (taken) return { error: `GPIO ${args.gpio} already has the ${taken.type} "${taken.name}". Nothing was changed. Remove it first or choose another pin.` };
+        const rule = args.rule && args.rule !== 'none' ? findDevice(state, args.controls) : null;
+        if (args.rule && args.rule !== 'none' && !rule) return { error: 'Which LED or relay should it control? Ask the user.', available_devices: devices.map((d) => d.name) };
+        await svc.addDevice(board.id, { gpio: args.gpio, name: wanted, type: args.type, ...(rule ? { action: args.rule, target: rule.gpio } : {}) });
+        return { ok: true, created: wanted, type: args.type, gpio: args.gpio };
+      }
+
+      const dev = findDevice(state, args?.name);
+      if (!dev) return { error: `No device named "${String(args?.name ?? '').slice(0, 40)}".`, available_devices: devices.map((d) => d.name) };
+      if (name === 'remove_device') {
+        await svc.command(board.id, 'remove', { gpio: dev.gpio });
+        return { ok: true, removed: dev.name, gpio: dev.gpio };
+      }
+      await svc.addDevice(board.id, { gpio: dev.gpio, name: args.new_name, type: dev.type, ...(dev.action ? { action: dev.action, target: dev.target ?? undefined } : {}) });
+      return { ok: true, old_name: dev.name, new_name: String(args.new_name).trim() };
     }
 
     return { error: `Unknown tool ${String(name).slice(0, 40)}.` };

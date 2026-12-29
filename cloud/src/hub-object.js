@@ -3,12 +3,13 @@
 import { DurableObject } from 'cloudflare:workers';
 import { openDb, createLimiter } from './db.js';
 import { Hub, BoardOffline, BoardTimeout, BoardError } from './hub.js';
-import { createBoardService, PIN_KEYS, ACTIONS } from './boards.js';
+import { createBoardService, PIN_KEYS } from './boards.js';
 import { createAgent, AgentUnavailable } from './agent.js';
 import { supabaseVerifier, AuthUnavailable } from './auth.js';
 import { buildProviders } from './providers.js';
 import { aiCheck } from './ai-check.js';
 import { cleanWord, soundsFor } from './wakeword.js';
+import { createTalk, talkCheck } from './talk.js';
 import { MAX_AUDIO, isWav, qwenCheck, speechCheck, transcribe } from './speech.js';
 import config from '../../app/config.json';
 import * as pairing from './pairing.js';
@@ -40,6 +41,7 @@ export class GammaHub extends DurableObject {
     this.hub = new Hub(ctx);
     this.svc = createBoardService({ db, hub: this.hub });
     this.allow = createLimiter(db);
+    this.talks = new Map();                                // board id -> its spoken conversation
     this.providers = buildProviders(env);
     this.agent = createAgent({ db, hub: this.hub, svc: this.svc, providers: this.providers, log: (m) => console.warn(m) });
     this.verify = supabaseVerifier({ url: String(env.SUPABASE_URL || config.projectUrl).replace(/\/$/, ''), key: env.SUPABASE_PUBLISHABLE_KEY || config.publishableKey });
@@ -65,6 +67,7 @@ export class GammaHub extends DurableObject {
       after: db.prepare('SELECT id, chat_id AS chat, role, source, content, ts FROM messages WHERE board_id = ?1 AND (?2 = 0 OR chat_id = ?2) AND id > ?4 ORDER BY id LIMIT ?3'),
       chats: db.prepare('SELECT id, title, updated_at AS updatedAt FROM chats WHERE board_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?'),
       chat: db.prepare('SELECT id FROM chats WHERE id = ? AND board_id = ?'),
+      lately: db.prepare('SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT 8'),
       delChat: ['DELETE FROM messages WHERE chat_id = ? AND board_id = ?', 'DELETE FROM chats WHERE id = ? AND board_id = ?'].map((x) => db.prepare(x)),
       traces: db.prepare('SELECT id, ts, kind, name, detail, ms FROM traces WHERE board_id = ? ORDER BY id DESC LIMIT ?'),
     };
@@ -94,7 +97,7 @@ export class GammaHub extends DurableObject {
   async route(req, url) {
     if (req.method === 'GET' && url.pathname === '/v1/ai-check') {        // public, so few runs for everyone together
       if (!this.allow('aicheck', 4, HOUR)) throw new Fail(429, 'The AI check ran recently. Try again later.');
-      const [models, speech, voice] = await Promise.all([aiCheck(this.providers), this.env.AI ? speechCheck(this.env.AI) : null, qwenCheck(this.env.QWEN_API_KEY)]);
+      const [models, speech, voice] = await Promise.all([aiCheck(this.providers), this.env.AI ? speechCheck(this.env.AI) : null, this.env.AI ? talkCheck(this.env.AI, this.env.QWEN_API_KEY, this.providers).catch((e) => ({ ok: false, error: String(e.message).slice(0, 300) })) : qwenCheck(this.env.QWEN_API_KEY)]);
       return { models, speech, voice };
     }
     const token = /^Bearer (.+)$/.exec(req.headers.get('Authorization') ?? '')?.[1];
@@ -247,28 +250,7 @@ export class GammaHub extends DurableObject {
     return this.summary(b);
   }
 
-  async addDevice(b, { gpio, name, type, action, target }) {
-    const input = type === 'button' || type === 'switch';
-    if (typeof name === 'string' && this.svc.getState(b.id)?.climate?.name.toLowerCase() === name.trim().toLowerCase()) throw bad(`Name '${name.trim()}' is already used`);
-    if (!isPin(gpio) || typeof name !== 'string' || !NAME.test(name.trim()) || !['led', 'relay', 'servo', 'button', 'switch'].includes(type)) {
-      throw bad('Check the name (letters, digits, spaces, _ or -), pin and type.');
-    }
-    const args = { gpio, name: name.trim(), type };
-    if (input) {
-      const act = action ?? 'none';
-      if (!ACTIONS.includes(act)) throw bad();
-      args.action = act;
-      if (act !== 'none') {
-        const t = (this.svc.getState(b.id)?.devices ?? []).find((d) => d.gpio === target);
-        if (!t || (t.type !== 'led' && t.type !== 'relay')) throw bad('Choose an LED or relay for this rule to control.');
-        args.target = target;
-      }
-    }
-    const pin = Object.entries(this.svc.getState(b.id)?.pins ?? {}).find(([, v]) => v === gpio);
-    if (pin) throw bad(`GPIO ${gpio} is used by the board itself (${pin[0]}). Change it under Hardware pins or pick another pin.`);
-    await this.svc.command(b.id, 'upsert', args);
-    return this.stateOf(b);
-  }
+  async addDevice(b, input) { await this.svc.addDevice(b.id, input); return this.stateOf(b); }
 
   async setPins(b, { pins, hw }) {
     if (!pins || typeof pins !== 'object' || Array.isArray(pins)) throw bad();
@@ -314,7 +296,11 @@ export class GammaHub extends DurableObject {
   }
 
   async webSocketMessage(ws, data) {
-    if (typeof data !== 'string') return;                 // audio will arrive here later
+    if (typeof data !== 'string') {                       // the board's microphone, during a conversation
+      const from = ws.deserializeAttachment();
+      if (from?.board && !from.replaced) this.talks.get(from.board)?.audio(new Uint8Array(data));
+      return;
+    }
     if (data.length > 32_768) return ws.close(1009, 'too large');
     let m; try { m = JSON.parse(data); } catch { return ws.close(4002, 'bad message'); }
     if (!m || typeof m !== 'object') return ws.close(4002, 'bad message');
@@ -374,6 +360,24 @@ export class GammaHub extends DurableObject {
           this.hub.pushToUser(row.owner_id, { t: 'event', id, name: m.name.slice(0, 40), text: String(m.text ?? '').slice(0, 80) });
         }
         break;
+      case 'talk': {
+        const now = this.talks.get(id);
+        if (m.act === 'start') {
+          now?.stop();
+          const refuse = (text) => send({ t: 'talk', s: 'end', why: 'error', text });
+          if (!row.owner_id) return refuse('Link me to your account first.');
+          if (!this.env.QWEN_API_KEY) return refuse('Voice is not set up on this server.');
+          if (!this.allow(`talk:${row.owner_id}`, 12, 60_000) || !this.allow(`talkday:${row.owner_id}`, Number(this.env.TALK_DAILY_LIMIT || 300), 24 * HOUR)) return refuse('You reached the voice limit for now.');
+          const talk = createTalk({ key: this.env.QWEN_API_KEY, url: this.env.QWEN_URL || undefined, board: row, svc: this.svc, hub: this.hub, providers: this.providers,
+            history: (chat) => this.q.lately.all(chat).reverse(), log: (x) => console.warn(x),
+            toBoard: (o) => (o instanceof Uint8Array ? this.hub.sendAudio(id, o) : this.hub.sendToBoard(id, o)),
+            onEnd: () => { if (this.talks.get(id) === talk) this.talks.delete(id); } });
+          this.talks.set(id, talk);
+        } else if (m.act === 'played') now?.played();
+        else if (m.act === 'interrupt') now?.interrupt();
+        else if (m.act === 'stop') now?.stop();
+        break;
+      }
       case 'say': {
         const text = typeof m.text === 'string' ? m.text.trim().slice(0, 1000) : '';
         if (!row.owner_id) return send({ t: 'reply', rid: m.rid, ok: false, error: 'not_paired' });
@@ -395,6 +399,7 @@ export class GammaHub extends DurableObject {
     if (!a.board) return;
     ws.serializeAttachment({ replaced: true });
     this.hub.boardGone(a.board);
+    if (!this.hub.isOnline(a.board)) this.talks.get(a.board)?.stop();
     if (!this.hub.isOnline(a.board)) this.hub.pushToUser(this.svc.ownerOf(a.board), { t: 'board', id: a.board, online: false });
   }
   webSocketError(ws) { this.webSocketClose(ws, 1011); }

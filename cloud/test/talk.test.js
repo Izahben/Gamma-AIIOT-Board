@@ -1,0 +1,66 @@
+import test from 'node:test'; import assert from 'node:assert/strict';
+import { startServer, TOKEN_A, TOKEN_B, sleep, text, toolCall, lastRole } from './helpers.js';
+import { startFakeQwen } from '../tools/fake-qwen.mjs';
+import { createEncoder, createResampler, decode } from '../src/adpcm.js'; import { ruleMood } from '../src/mood.js'; import { createTalk } from '../src/talk.js';
+
+const tone = (ms, amp = 8000, rate = 16000) => Int16Array.from({ length: rate * ms / 1000 }, (_, i) => Math.sin(i / rate * 2 * Math.PI * 300) * amp);
+const until = async (f, ms = 6000) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(20)) { const v = f(); if (v) return v; } throw new Error('waited too long for ' + f); };
+
+test('sound codec: a quarter of the size, close to the original, frames stand alone', () => {
+  const pcm = tone(500), enc = createEncoder(), frames = [...enc.push(pcm.subarray(0, 3000)), ...enc.push(pcm.subarray(3000)), ...enc.flush()];
+  const back = Int16Array.from(frames.flatMap((f) => [...decode(f)])); let err = 0, sig = 0;
+  for (let i = 200; i < pcm.length; i++) { err += (back[i] - pcm[i]) ** 2; sig += pcm[i] ** 2; }
+  assert.ok(10 * Math.log10(sig / err) > 25, 'signal to noise'); assert.equal(frames[0].length, 516); assert.equal(decode(new Uint8Array(3)), null); assert.equal(decode(new Uint8Array([1, 99, 0, 0, 1])), null);
+  assert.equal(Math.round(createResampler(24000)(tone(1000, 8000, 24000)).length / 100), 160);
+});
+
+test('mood rules', () => { for (const [t, m] of [['please go to sleep', 'sleepy'], ['I love you', 'love'], ['tell me a joke', 'laughing'], ['thank you so much', 'happy'], ['set the arm to 45', null]]) assert.equal(ruleMood(t), m, t); });
+
+async function setup(t, script, extra = {}) {
+  const qwen = await startFakeQwen(script); t.after(() => qwen.close());
+  const s = await startServer({ bindings: { QWEN_API_KEY: ' test-key ', QWEN_URL: 'https://qwen.test/', QWEN_FAKE: qwen.url }, ...extra }); t.after(() => s.close());
+  const b = await s.pairedBoard(TOKEN_A, (x) => { x.devices.push({ gpio: 12, name: 'Beta', type: 'led', on: false }); });
+  const speak = async (ms = 600) => { const e = createEncoder(); for (const f of e.push(Int16Array.from([...tone(ms), ...new Int16Array(16000)]))) b.board.sound(f); };
+  return { qwen, s, ...b, speak, log: b.board.talkLog, said: () => b.board.talkLog.filter((x) => x.s === 'said').length };
+}
+
+test('spoken conversation: hears, acts on the board, answers with voice, captions and a face, and keeps the words', async (t) => {
+  const { qwen, s, id, board, speak, log, said } = await setup(t, [{ hears: 'Turn on Beta, thank you', calls: [{ name: 'set_device', args: { name: 'Beta', on: true } }], says: 'Done, Beta is on.' }, { hears: 'And now?', says: 'It is still on.' }, { hears: 'Go to sleep', calls: [{ name: 'end_conversation', args: { sleep: true } }], says: 'Good night.' }]);
+  board.talk('start'); await speak(); await until(() => said() === 1);
+  assert.equal(board.devices[0].on, true); assert.equal(qwen.log.auth[0], 'Bearer test-key'); assert.ok(qwen.log.loud > 6000 && qwen.log.loud < 9000, 'sound arrives undamaged');
+  assert.deepEqual(log.filter((x) => x.t === 'talk').map((x) => x.s), ['hear', 'think', 'speak', 'said']);
+  assert.equal(log.filter((x) => x.t === 'cap' && x.who === 'gamma').map((x) => x.text).join(''), 'Done, Beta is on.'); assert.ok(log.some((x) => x.t === 'face' && x.f === 'happy')); assert.ok(log.filter((x) => x.audio).length > 5);
+  const session = qwen.log.sessions[0]; assert.match(session.instructions, /Beta/); assert.ok(session.tools.some((x) => x.function.name === 'add_device')); assert.ok(session.tools.every((x) => Object.values(x.function.parameters.properties).every((p) => p.description)));
+  board.talk('played'); await speak(); await until(() => said() === 2); board.talk('played'); await speak(); await until(() => said() === 3);
+  board.talk('played'); const end = await until(() => log.find((x) => x.s === 'end')); assert.equal(end.why, 'sleep'); assert.ok(log.some((x) => x.f === 'sleepy'));
+  const chats = (await s.call('GET', `/v1/boards/${id}/chats`, TOKEN_A)).json; assert.equal(chats.length, 1);
+  const msgs = (await s.call('GET', `/v1/boards/${id}/messages?chat=${chats[0].id}`, TOKEN_A)).json; assert.deepEqual(msgs.map((m) => m.content), ['Turn on Beta, thank you', 'Done, Beta is on.', 'And now?', 'It is still on.', 'Go to sleep', 'Good night.']); assert.ok(msgs.every((m) => m.source === 'board'));
+  board.close();
+});
+
+test('spoken conversation: interrupting, starting again, and boards that may not talk', async (t) => {
+  const { qwen, s, board, speak, log, said } = await setup(t, [{ hears: 'Tell me a story', says: 'Once upon a time there was a long story.' }, { hears: 'Stop, what time is it', says: 'I do not know.' }]);
+  board.talk('start'); await speak(); await until(() => said() === 1); board.talk('interrupt'); await speak(); await until(() => said() === 2);
+  board.talk('start'); await until(() => qwen.log.sessions.length === 2); await sleep(200); assert.ok(!log.some((x) => x.s === 'end'), 'restarting does not end the new conversation');
+  const fresh = await s.newBoard(); fresh.board.talk('start'); assert.match((await until(() => fresh.board.talkLog.find((x) => x.s === 'end'))).text, /Link me/);
+  fresh.board.sound(new Uint8Array(516)); board.sound(new Uint8Array(9000)); await sleep(100); assert.equal(fresh.board.closed, undefined); assert.equal(board.closed, undefined); board.close(); fresh.board.close();
+});
+
+test('spoken conversation: no key, wrong key, silence', async (t) => {
+  const s = await startServer(); t.after(() => s.close()); const a = await s.pairedBoard(TOKEN_A); a.board.talk('start'); assert.match((await until(() => a.board.talkLog.find((x) => x.s === 'end'))).text, /not set up/); a.board.close();
+  const z = await startServer({ bindings: { QWEN_API_KEY: 'k', QWEN_URL: 'https://nowhere.test/' } }); t.after(() => z.close()); const c = await z.pairedBoard(TOKEN_A); c.board.talk('start'); assert.match((await until(() => c.board.talkLog.find((x) => x.s === 'end'))).text, /not available/); c.board.close();
+  const { board, log } = await setup(t, []); board.talk('start'); assert.match((await until(() => log.find((x) => x.s === 'again'), 14000)).text, /did not catch/); assert.equal((await until(() => log.find((x) => x.s === 'end'), 12000)).why, 'quiet'); board.close();
+});
+
+test('the AI sets up devices: asks for the name, never invents one, renames and removes', async (t) => {
+  const plan = { 'Create an LED on GPIO 12': toolCall('add_device', { gpio: 12, type: 'led', name: 'LED1' }), 'Kitchen light': toolCall('add_device', { gpio: 12, type: 'led', name: 'Kitchen light' }),
+    'Add a relay on 13, you choose the name': toolCall('add_device', { gpio: 13, type: 'relay', name: 'Pump' }), 'Add servo Arm on 12': toolCall('add_device', { gpio: 12, type: 'servo', name: 'Arm' }), 'servo Arm on pin 26': toolCall('add_device', { gpio: 26, type: 'servo', name: 'Arm' }),
+    'Put a switch called Wall on 14 that toggles the pump': toolCall('add_device', { gpio: 14, type: 'switch', name: 'Wall', rule: 'toggle', controls: 'pump' }), 'Rename Pump to Fan': toolCall('rename_device', { name: 'Pump', new_name: 'Fan' }), 'Delete Fan': toolCall('remove_device', { name: 'Fan' }) };
+  const seen = []; const s = await startServer({ ai: { one: (b) => { if (lastRole(b) === 'tool') { seen.push(JSON.parse(b.messages.at(-1).content)); return text('ok'); } return plan[b.messages.at(-1).content]; } } }); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A); const say = async (m) => { await s.call('POST', `/v1/boards/${id}/chat`, TOKEN_A, { message: m }); return seen.at(-1); };
+  assert.match((await say('Create an LED on GPIO 12')).error, /not chosen a name/); assert.equal(board.devices.length, 0);
+  assert.equal((await say('Kitchen light')).ok, true); assert.deepEqual([board.devices[0].name, board.devices[0].gpio], ['Kitchen light', 12]);
+  assert.equal((await say('Add a relay on 13, you choose the name')).ok, true); assert.match((await say('Add servo Arm on 12')).error, /already has the led "Kitchen light"/); assert.match((await say('servo Arm on pin 26')).error, /flash/);
+  assert.equal((await say('Put a switch called Wall on 14 that toggles the pump')).ok, true); assert.deepEqual([board.devices[2].action, board.devices[2].target], ['toggle', 13]);
+  assert.equal((await say('Rename Pump to Fan')).ok, true); assert.equal((await say('Delete Fan')).ok, true); assert.deepEqual(board.devices.map((d) => d.name), ['Kitchen light', 'Wall']); board.close();
+});
