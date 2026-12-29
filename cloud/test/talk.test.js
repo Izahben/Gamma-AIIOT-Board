@@ -77,3 +77,10 @@ test('Qwen refuses the account: the backup voice takes over with the same words 
   assert.equal(log.filter((x) => x.who === 'gamma').map((x) => x.text).join(''), 'Beta is on. Anything else?'.repeat(2)); assert.ok(log.some((x) => x.audio)); assert.ok(log.some((x) => x.who === 'you' && x.text === 'Turn on Beta.'));
   assert.equal(refusing.log.auth.length, 1, 'does not ask Qwen again right away'); assert.equal((await s.call('GET', `/v1/boards/${id}/messages`, TOKEN_A)).json.length, 4); board.close();
 });
+
+test('backup voice: "good night" puts the board to sleep even when the model forgets to', async (t) => {
+  const s = await startServer({ hears: 'Good night. Go to sleep.', ai: { one: () => text('Good night.') } }); t.after(() => s.close());
+  const { board } = await s.pairedBoard(TOKEN_A); const log = board.talkLog, e = createEncoder();
+  board.talk('start'); for (const f of e.push(Int16Array.from([...tone(400, 60), ...tone(700), ...tone(1300, 60)]))) board.sound(f);
+  await until(() => log.some((x) => x.s === 'said')); board.talk('played'); await until(() => log.some((x) => x.why === 'sleep')); board.close();
+});

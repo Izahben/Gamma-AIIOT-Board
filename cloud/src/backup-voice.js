@@ -5,6 +5,9 @@ import { transcribe } from './speech.js';
 
 const RATE = 16_000;
 const VOICE = '@cf/deepgram/aura-1';
+const PATIENCE = 6000;      // a person is waiting: when a model is slower than this, the next one is asked
+// The whole sentence is a goodbye ("Good night. Go to sleep."), not "turn off the lamp and go to sleep".
+const GOODBYE = /^(?:[\s.,!]*(?:ok(?:ay)?|thanks|thank you|gamma|now|good ?night|good ?bye|bye|go to sleep))+[\s.,!]*$/i, LEAVING = /night|bye|sleep/i, SLEEP = /night|sleep/i;
 
 function wav(chunks) {
   const n = chunks.reduce((a, c) => a + c.length, 0), out = new Uint8Array(44 + n * 2), v = new DataView(out.buffer);
@@ -48,21 +51,31 @@ export function createBackupVoice({ ai, providers, names = [], log = () => {} })
       if (!/[\p{L}\p{N}]/u.test(text)) return await speak('I did not catch that. Please say it again.', mine);
       emit('conversation.item.input_audio_transcription.completed', { transcript: text });
       messages.push({ role: 'user', content: text });
+      if (GOODBYE.test(text) && LEAVING.test(text)) {        // some models only say the words and forget to end the conversation
+        return use({ content: '', tool_calls: [{ id: `bye${mine}`, type: 'function', function: { name: 'end_conversation', arguments: JSON.stringify({ sleep: SLEEP.test(text) }) } }] });
+      }
       await think(mine);
     } catch (err) { log(`backup voice: ${err.message}`); if (mine === turn) await speak('Sorry, something went wrong. Please try again.', mine); }
   }
 
+  function use(message) {
+    messages.push({ role: 'assistant', content: message.content ?? '', tool_calls: message.tool_calls });
+    emit('response.created', { response: {} });
+    for (const c of message.tool_calls) emit('response.function_call_arguments.done', { call_id: c.id, name: c.function?.name, arguments: c.function?.arguments });
+    emit('response.done', { response: { status: 'completed' } });         // goes on at response.create
+  }
+
+  async function ask(p) {
+    let timer; const late = new Promise((r) => { timer = setTimeout(() => r({ error: 'too slow' }), PATIENCE); });
+    try { const out = await Promise.race([p.run({ messages, tools, temperature: 0.4 }), late]); if (!out.message) log(`backup voice: ${p.name}: ${out.error}`); return out.message; } finally { clearTimeout(timer); }
+  }
+
   async function think(mine) {
     let message = null;
-    for (const p of providers) { ({ message } = await p.run({ messages, tools, temperature: 0.4 })); if (message) break; }
+    for (const p of providers) { message = await ask(p); if (message || mine !== turn || closed) break; }
     if (mine !== turn || closed) return;
     if (!message) return speak('I cannot think right now. Please try again in a moment.', mine);
-    if (message.tool_calls?.length) {
-      messages.push({ role: 'assistant', content: message.content ?? '', tool_calls: message.tool_calls });
-      emit('response.created', { response: {} });
-      for (const c of message.tool_calls) emit('response.function_call_arguments.done', { call_id: c.id, name: c.function?.name, arguments: c.function?.arguments });
-      return emit('response.done', { response: { status: 'completed' } });         // goes on at response.create
-    }
+    if (message.tool_calls?.length) return use(message);
     const text = String(message.content ?? '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').replace(/[*_#`]/g, '').trim() || 'Done.';
     messages.push({ role: 'assistant', content: text }); if (messages.length > 40) messages.splice(1, 2);
     return speak(text, mine);
