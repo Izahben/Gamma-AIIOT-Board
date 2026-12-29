@@ -4,6 +4,8 @@ Gamma AI + IoT is a custom embedded system I designed and built from scratch to 
 
 <img width="600" alt="GAMMA AI" src="https://github.com/user-attachments/assets/4e927772-7d85-4c07-9fe2-76124bc2326c" />
 
+**[Open Gamma](https://gamma.aiiotboard.workers.dev/)** · **[Download the Android app](https://github.com/Izahben/Gamma-AIIOT-Board/releases/latest/download/Gamma.apk)**
+
 ## What is Gamma?
 Gamma is an AI-powered IoT platform designed to let users interact with connected devices through voice, text, and a web dashboard.
 
@@ -33,7 +35,7 @@ Gamma is an AI-powered IoT platform designed to let users interact with connecte
 
 ## Get started
 
-1. Install the app: **[Gamma.apk](https://github.com/Izahben/Gamma-AIIOT-Board/releases/latest/download/Gamma.apk)** (Android 7 or newer), or open the website in Chrome or Edge.
+1. Install the app: **[Gamma.apk](https://github.com/Izahben/Gamma-AIIOT-Board/releases/latest/download/Gamma.apk)** (Android 7 or newer), or open [gamma.aiiotboard.workers.dev](https://gamma.aiiotboard.workers.dev/) in Chrome or Edge.
 2. Create an account and open **Firmware**. Connect the board with a USB cable and tap **Flash the board**.
 3. Enter your Wi-Fi. The board's screen shows a code: type it in to link the board to your account.
 4. Add your devices under **Configure**, then try "turn on my light" in **Ask Gamma**.

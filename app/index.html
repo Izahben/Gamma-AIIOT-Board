@@ -4,7 +4,51 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f1117">
-<title>Gamma</title>
+<title>Gamma AIIoT Board: control your devices with AI</title>
+<meta name="description" content="Gamma is an AI + IoT board built on the ESP32-S3. Control lights, relays, servos and sensors from anywhere, on the web or Android, by tapping or by asking the AI.">
+<link rel="canonical" href="https://gamma.aiiotboard.workers.dev/">
+<link rel="icon" href="site/icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Gamma AIIoT Board">
+<meta property="og:title" content="Gamma AIIoT Board">
+<meta property="og:description" content="Gamma is an AI + IoT board built on the ESP32-S3. Control lights, relays, servos and sensors from anywhere, on the web or Android, by tapping or by asking the AI.">
+<meta property="og:url" content="https://gamma.aiiotboard.workers.dev/">
+<meta property="og:image" content="https://gamma.aiiotboard.workers.dev/site/gamma-board.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+ "@context": "https://schema.org",
+ "@graph": [
+  {
+   "@type": "WebSite",
+   "name": "Gamma AIIoT Board",
+   "alternateName": [
+    "Gamma AI + IoT",
+    "Gamma"
+   ],
+   "url": "https://gamma.aiiotboard.workers.dev/"
+  },
+  {
+   "@type": "SoftwareApplication",
+   "name": "Gamma AIIoT Board",
+   "description": "Gamma is an AI + IoT board built on the ESP32-S3. Control lights, relays, servos and sensors from anywhere, on the web or Android, by tapping or by asking the AI.",
+   "url": "https://gamma.aiiotboard.workers.dev/",
+   "image": "https://gamma.aiiotboard.workers.dev/site/gamma-board.jpg",
+   "applicationCategory": "UtilitiesApplication",
+   "operatingSystem": "Web, Android 7 or newer",
+   "downloadUrl": "https://github.com/Izahben/Gamma-AIIOT-Board/releases/latest/download/Gamma.apk",
+   "sameAs": [
+    "https://github.com/Izahben/Gamma-AIIOT-Board"
+   ],
+   "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+   }
+  }
+ ]
+}
+</script>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -30,6 +74,24 @@
     </form>
     <p class="status" id="auth-status" role="status"></p>
   </div>
+
+  <!-- What Gamma is, for visitors and search engines. Website only: app.js removes it in the Android app. -->
+  <section class="about" id="about">
+    <h1>Gamma AIIoT Board</h1>
+    <p class="lead">An AI + IoT board you control from anywhere: on the web, on your phone, or by asking.</p>
+    <img src="site/gamma-board.jpg" width="1200" height="630" loading="lazy" alt="3D render of the Gamma circuit board with its ESP32-S3 module and OLED screen">
+    <h2>What you can do with Gamma</h2>
+    <ul>
+      <li><b>Control your devices.</b> Add LEDs, relays, servos, push buttons and switches, and give each one a name.</li>
+      <li><b>Ask in plain words.</b> Type "turn on my light" or "set Arm to 45" and the AI does it on the real board.</li>
+      <li><b>Read the room.</b> Connect a BMP280 or BME280 sensor and ask how warm it is.</li>
+      <li><b>Set it up without coding.</b> Install the firmware over USB from the app, then type in the code on the board's screen to link it.</li>
+      <li><b>Reach it from anywhere.</b> The board connects to Gamma over your Wi-Fi, with no router settings to change.</li>
+    </ul>
+    <h2>What is inside</h2>
+    <p>Gamma is a custom ESP32-S3 board with an OLED display, a microphone, a speaker amplifier and pins for your own devices. Talking to the board by voice is in development.</p>
+    <p><a href="https://github.com/Izahben/Gamma-AIIOT-Board/releases/latest/download/Gamma.apk" rel="noopener">Download the Android app</a> · <a href="https://github.com/Izahben/Gamma-AIIOT-Board" rel="noopener">See the project on GitHub</a></p>
+  </section>
 </main>
 
 <!-- The app -->

@@ -12,8 +12,8 @@ const ok = (m) => console.log('  ok  ' + m);
 
 // A push also redeploys the site, and for a moment old and new files are served side by side. Wait until all are new.
 const local = (p) => fs.readFileSync(new URL('../../app' + p, import.meta.url));
-const FILES = ['/app.js', '/app.css', '/firmware/manifest.json', ...JSON.parse(local('/firmware/manifest.json')).parts.map((p) => '/firmware/' + p.file)];
-const current = async (p) => Buffer.from(await (await get(p)).arrayBuffer()).equals(local(p));
+const FILES = ['/', '/app.js', '/app.css', '/site/gamma-board.jpg', '/firmware/manifest.json', ...JSON.parse(local('/firmware/manifest.json')).parts.map((p) => '/firmware/' + p.file)];
+const current = async (p) => Buffer.from(await (await get(p)).arrayBuffer()).equals(local(p === '/' ? '/index.html' : p));
 let live, waiting = FILES;
 for (let i = 0; i < 40; i++) {
   live = await get('/config.json').then((r) => r.json()).catch(() => null);
@@ -27,6 +27,9 @@ assert.deepEqual(live, cfg, 'the site does not serve the current app/config.json
 assert.equal((await (await get('/healthz')).json()).ok, true); ok(base + ' is up with the current settings');
 
 const page = await get('/'); assert.match(await page.text(), /<title>Gamma/); assert.match(page.headers.get('content-security-policy') ?? '', /default-src 'self'/); ok('app page served with its security policy');
+assert.equal(page.headers.get('x-robots-tag'), null, 'search engines are told to stay away');
+const robots = await get('/robots.txt'), map = await get('/sitemap.xml');
+assert.equal(robots.status, 200); assert.match(await robots.text(), /Sitemap: /); assert.equal(map.status, 200); assert.match(map.headers.get('content-type'), /xml/); assert.ok((await map.text()).includes(`<loc>${base}/</loc>`)); ok('search engines may read the site, and the sitemap is served');
 const manifest = await (await get('/firmware/manifest.json')).json();
 for (const p of manifest.parts) assert.equal((await (await get('/firmware/' + p.file)).arrayBuffer()).byteLength, p.size); ok(`firmware ${manifest.version} downloads completely`);
 assert.equal((await get('/v1/boards')).status, 401); assert.equal((await get('/v1/boards', { headers: { Authorization: 'Bearer ' + 'x'.repeat(40) } })).status, 401); ok('data is refused without a valid sign-in (so Supabase answered the server)');

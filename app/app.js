@@ -782,6 +782,8 @@ if (window.GammaApp) {
   Object.assign(updates, { apk, screens }); paintUpdateBar();
 }
 
+if (window.GammaBoard) $('about')?.remove();      // the introduction is for the website
+
 (async function start() {
   // Email confirmation links come back with tokens in the address. Drop them: sign-in stays manual.
   if (/access_token|error_description/.test(location.hash) || /[?&]code=/.test(location.search)) history.replaceState(null, '', location.pathname);

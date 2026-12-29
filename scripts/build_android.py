@@ -14,7 +14,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT / "android"
 BUILD = ROOT / ".build" / "android"
-PUBLISHED = {"_headers"}   # website-only files that do not belong in the APK
+PUBLISHED = {"_headers", "robots.txt", "sitemap.xml", "site"}   # website-only files that do not belong in the app
 MIN_SDK = "24"
 TARGET_SDK = "35"
 TOOLS_VERSION = "35.0.0"
