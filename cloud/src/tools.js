@@ -41,7 +41,7 @@ function findDevice(state, name) {
 
 // A model likes to invent names such as "LED1". Accept only a name the user really typed, or when they left the choice to it.
 const squash = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
-const chosenByUser = (name, said) => !said || said.some((t) => squash(t).includes(squash(name))) || /\b(you|any|whatever|anything)\b.*\b(name|choose|pick|decide|call)\b|\b(choose|pick)\b.*\bname\b/i.test(said.at(-1) ?? '');
+export const chosenByUser = (name, said) => !said || said.some((t) => squash(t).includes(squash(name))) || /\b(you|any|whatever|anything)\b.*\b(name|choose|pick|decide|call)\b|\b(choose|pick)\b.*\bname\b/i.test(said.at(-1) ?? '');
 
 const boardProblem = (err) => {
   if (err instanceof BoardOffline) return 'The Gamma board is offline.';

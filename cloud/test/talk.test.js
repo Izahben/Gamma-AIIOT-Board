@@ -84,3 +84,10 @@ test('backup voice: "good night" puts the board to sleep even when the model for
   board.talk('start'); for (const f of e.push(Int16Array.from([...tone(400, 60), ...tone(700), ...tone(1300, 60)]))) board.sound(f);
   await until(() => log.some((x) => x.s === 'said')); board.talk('played'); await until(() => log.some((x) => x.why === 'sleep')); board.close();
 });
+
+test('spoken conversation: a new device waits for a name from the person', async (t) => {
+  const add = (name) => [{ name: 'add_device', args: { gpio: 14, type: 'led', name } }];
+  const { board, speak, said } = await setup(t, [{ hears: 'Create an LED on GPIO 14', calls: add('LED1'), says: 'What should I call it?' }, { hears: 'Kitchen lite', calls: add('Kitchen light'), says: 'Done.' }]);
+  board.talk('start'); await speak(); await until(() => said() === 1); assert.equal(board.devices.length, 1, 'nothing created with a name nobody said');
+  board.talk('played'); await speak(); await until(() => said() === 2); assert.equal(board.devices.find((d) => d.gpio === 14)?.name, 'Kitchen light'); board.close();
+});

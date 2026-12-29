@@ -64,7 +64,7 @@ export async function startServer({ ai = {}, bindings = {}, supabase, appDir, he
   const base = String(await mf.ready).replace(/\/$/, '').replace('localhost', '127.0.0.1');
 
   async function call(method, p, token, body) {
-    const res = await fetch(base + p, { method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(base + p, { method, headers: { Connection: 'close', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, json: await res.json().catch(() => null) };
   }
   async function newBoard(setup = () => {}) {

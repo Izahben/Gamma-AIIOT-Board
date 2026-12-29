@@ -18,6 +18,8 @@ function wav(chunks) {
   return out;
 }
 
+const resting = new Map();  // models that were slow or failed go to the back of the line for a while
+
 export function createBackupVoice({ ai, providers, names = [], log = () => {} }) {
   const listeners = { message: [], close: [] };
   const emit = (type, more = {}) => { if (!closed) for (const f of listeners.message) f({ data: JSON.stringify({ type, ...more }) }); };
@@ -46,7 +48,7 @@ export function createBackupVoice({ ai, providers, names = [], log = () => {} })
   async function answer(said) {
     const mine = ++turn; busy = true;
     try {
-      const text = await transcribe(ai, wav(said), names);
+      const began = Date.now(), text = await transcribe(ai, wav(said), names); log(`backup voice: heard in ${Date.now() - began} ms`);
       if (mine !== turn || closed) return;
       if (!/[\p{L}\p{N}]/u.test(text)) return await speak('I did not catch that. Please say it again.', mine);
       emit('conversation.item.input_audio_transcription.completed', { transcript: text });
@@ -66,13 +68,14 @@ export function createBackupVoice({ ai, providers, names = [], log = () => {} })
   }
 
   async function ask(p) {
-    let timer; const late = new Promise((r) => { timer = setTimeout(() => r({ error: 'too slow' }), PATIENCE); });
-    try { const out = await Promise.race([p.run({ messages, tools, temperature: 0.4 }), late]); if (!out.message) log(`backup voice: ${p.name}: ${out.error}`); return out.message; } finally { clearTimeout(timer); }
+    let timer; const began = Date.now(), late = new Promise((r) => { timer = setTimeout(() => r({ error: 'too slow' }), PATIENCE); });
+    try { const out = await Promise.race([p.run({ messages, tools, temperature: 0.4 }), late]); if (!out.message) resting.set(p.name, Date.now() + 5 * 60_000); log(`backup voice: ${p.name} ${out.message ? 'answered' : out.error} after ${Date.now() - began} ms`); return out.message; } finally { clearTimeout(timer); }
   }
 
   async function think(mine) {
     let message = null;
-    for (const p of providers) { message = await ask(p); if (message || mine !== turn || closed) break; }
+    const tired = (p) => ((resting.get(p.name) ?? 0) > Date.now() ? 1 : 0);
+    for (const p of [...providers].sort((a, b) => tired(a) - tired(b))) { message = await ask(p); if (message || mine !== turn || closed) break; }
     if (mine !== turn || closed) return;
     if (!message) return speak('I cannot think right now. Please try again in a moment.', mine);
     if (message.tool_calls?.length) return use(message);
@@ -86,8 +89,9 @@ export function createBackupVoice({ ai, providers, names = [], log = () => {} })
     const parts = text.match(/[^.!?]+[.!?]*\s*/g) ?? [text];
     const voices = parts.map((t) => ai.run(VOICE, { text: t.trim(), encoding: 'linear16', container: 'none', sample_rate: RATE })
       .then((r) => new Response(r instanceof Response ? r.body : r).arrayBuffer()).catch((err) => { log(`backup voice: ${err.message}`); return new ArrayBuffer(0); }));
+    const began = Date.now();
     for (let i = 0; i < parts.length; i++) {
-      const pcm = Buffer.from(await voices[i]); if (mine !== turn || closed) return;
+      const pcm = Buffer.from(await voices[i]); if (!i) log(`backup voice: first sound in ${Date.now() - began} ms`); if (mine !== turn || closed) return;
       const words = parts[i].match(/\s*\S+\s*/g) ?? [parts[i]], size = Math.max(2, Math.ceil(pcm.length / words.length / 2) * 2);
       words.forEach((w, k) => { emit('response.audio_transcript.delta', { delta: w }); const piece = pcm.subarray(k * size, (k + 1) * size); if (piece.length > 1) emit('response.audio.delta', { delta: piece.toString('base64') }); });
     }

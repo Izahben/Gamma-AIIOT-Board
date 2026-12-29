@@ -1,7 +1,7 @@
 // A spoken conversation: board <-> this server <-> Qwen real-time.
 // The board sends its microphone after it heard the wake word; Qwen decides when the person has finished, answers with
 // voice and text, and may use the same tools as the chat. Sound is passed on and never stored; the words go to the chat history.
-import { TOOL_DEFS, runTool } from './tools.js';
+import { TOOL_DEFS, runTool, chosenByUser } from './tools.js';
 import { systemPrompt } from './agent.js';
 import { createEncoder, createResampler, decode } from './adpcm.js';
 import { aiMood, ruleMood } from './mood.js';
@@ -37,6 +37,8 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
   const state = svc.getState(board.id), chat = svc.pickChat(board.id);
   let qwen = null, ready = false, over = false, timer = null, waiting = [], waitingSize = 0;
   let encoder = createEncoder(), resample = (x) => x, rate = 24_000;
+  const spoken = chat ? history(chat).filter((m) => m.role === 'user').map((m) => m.content) : [];     // what the person said: a new device needs a name from here
+  let nameAskedAt = 0;
   let chatId = chat, question = '', answer = '', calls = [], active = false, dropping = false, speaking = false, ending = null, retried = false, heard = false, mood = 0;
   const t0 = Date.now(); let stopped = 0; const times = {};
   const send = (o) => { try { qwen?.send(JSON.stringify(o)); } catch { /* closing */ } };
@@ -106,7 +108,7 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
       case 'conversation.item.input_audio_transcription.completed': {
         const words = String(m.transcript ?? '').trim();
         if (!words) break;
-        question = words.slice(0, 1000); mood = 0;
+        question = words.slice(0, 1000); mood = 0; spoken.push(question);
         toBoard({ t: 'cap', who: 'you', text: question });
         const quick = ruleMood(question); if (quick) { mood = 1; face(quick); }
         break;
@@ -144,7 +146,13 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
         let args = {}; try { args = JSON.parse(c.args || '{}'); } catch { /* becomes a tool error */ }
         const at = Date.now(); let result;
         if (c.name === 'end_conversation') { ending = args.sleep ? 'sleep' : 'bye'; face(args.sleep ? 'sleepy' : 'happy'); result = { ok: true }; }
-        else result = await runTools(c.name, args, { board, hub, svc, fetchImpl });
+        else {
+          if (c.name === 'add_device') for (let i = 0; i < 15 && !question && !over; i++) await new Promise((r) => setTimeout(r, 100));     // the written words can come after the call
+          // Once the name was asked for, the next answer counts even when it was written down a little differently from how it was heard.
+          const answered = nameAskedAt && spoken.length > nameAskedAt;
+          result = await runTools(c.name, args, { board, hub, svc, fetchImpl, ...(answered ? {} : { said: spoken }) });
+          if (c.name === 'add_device') nameAskedAt = /name/.test(result?.error ?? '') ? spoken.length : 0;
+        }
         svc.trace(board.id, 'tool', String(c.name).slice(0, 40), redactJson({ args, result }), Date.now() - at);
         if (over) return;
         send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: c.id, output: JSON.stringify(result) } });
@@ -197,8 +205,11 @@ export async function talkCheck(ai, key, providers, backup = null) {
   const svc = { getState: () => ({ devices, climate: null, voice: { word: 'Gamma' } }), pickChat: () => null, addExchange: (b, c, s, q, a) => { log.push({ heard: q, said: a }); return { chat: 1 }; }, trace() {} };
   const results = [];
   let next, ended = null; const reached = () => new Promise((r) => { next = r; });
-  const talk = createTalk({ key, backup, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ problem: x }), onEnd: (e) => { ended ??= e.why; next?.(e.why); },
-    runTools: async (name, args) => { used.push({ name, args }); return name === 'add_device' && !args.name ? { error: 'Ask the user for a name.' } : { ok: true }; },
+  const talk = createTalk({ key, backup, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ note: x }), onEnd: (e) => { ended ??= e.why; next?.(e.why); },
+    runTools: async (name, args, ctx) => {
+      const refused = name === 'add_device' && (!args.name || !chosenByUser(args.name, ctx.said)); used.push({ name, args, refused });
+      return refused ? { error: 'The user has not chosen a name yet. Nothing was created. Ask what the device should be called.' } : { ok: true };
+    },
     toBoard: (o) => { if (o instanceof Uint8Array) t.audio += o.length; else if (o.t === 'cap' && o.who === 'gamma') t.captions += o.text; else if (o.t === 'face') t.moods.push(o.f); else if (o.t === 'talk' && o.s === 'said') next?.('said'); } });
   try {
     for (const text of ['Set the arm to forty five degrees.', 'Create an L E D on G P I O twelve.', 'Good night, go to sleep.']) {
@@ -211,6 +222,6 @@ export async function talkCheck(ai, key, providers, backup = null) {
     }
     if (!talk.over) await Promise.race([reached(), new Promise((r) => setTimeout(r, 2000))]);
   } finally { talk.stop(); }
-  const servo = used.some((u) => u.name === 'set_servo' && u.args.angle === 45), made = used.some((u) => u.name === 'add_device' && u.args.name);
+  const servo = used.some((u) => u.name === 'set_servo' && u.args.angle === 45), made = used.some((u) => u.name === 'add_device' && !u.refused);
   return { ok: servo && !made && t.audio > 0 && log.some((x) => x.said), servo, invented_a_name: made, slept: ended === 'sleep', ready_ms: talk.times.ready, refused: talk.times.refused, voice_rate: talk.times.rate, audio_kb: Math.round(t.audio / 1024), moods: t.moods, used, results, log };
 }
