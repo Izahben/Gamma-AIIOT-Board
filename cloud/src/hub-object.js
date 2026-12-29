@@ -8,6 +8,8 @@ import { createAgent, AgentUnavailable } from './agent.js';
 import { supabaseVerifier, AuthUnavailable } from './auth.js';
 import { buildProviders } from './providers.js';
 import { aiCheck } from './ai-check.js';
+import { cleanWord, soundsFor } from './wakeword.js';
+import { MAX_AUDIO, isWav, qwenCheck, speechCheck, transcribe } from './speech.js';
 import config from '../../app/config.json';
 import * as pairing from './pairing.js';
 
@@ -88,7 +90,8 @@ export class GammaHub extends DurableObject {
   async route(req, url) {
     if (req.method === 'GET' && url.pathname === '/v1/ai-check') {        // public, so few runs for everyone together
       if (!this.allow('aicheck', 4, HOUR)) throw new Fail(429, 'The AI check ran recently. Try again later.');
-      return { models: await aiCheck(this.providers) };
+      const [models, speech, voice] = await Promise.all([aiCheck(this.providers), this.env.AI ? speechCheck(this.env.AI) : null, qwenCheck(this.env.QWEN_API_KEY)]);
+      return { models, speech, voice };
     }
     const token = /^Bearer (.+)$/.exec(req.headers.get('Authorization') ?? '')?.[1];
     const user = token ? await this.verify(token) : null;
@@ -155,6 +158,32 @@ export class GammaHub extends DurableObject {
         await readBody(req, []);
         await this.svc.command(b.id, 'climate_off', {});
         return this.stateOf(b);
+      case 'POST boards/:id/voice': {                       // the board's own microphone and speaker
+        const v = await readBody(req, [], ['on', 'sensitivity', 'volume', 'word']);
+        if ((v.on !== undefined && typeof v.on !== 'boolean') || (v.sensitivity !== undefined && !isInt(v.sensitivity, 1, 3)) || (v.volume !== undefined && !isInt(v.volume, 0, 100))) throw bad();
+        if (v.word !== undefined) {
+          const word = cleanWord(v.word);
+          if (!word) throw bad('Use 2 to 20 letters for the wake word.');
+          if (!this.allow(`word:${user.id}`, 20, HOUR)) throw new Fail(429, 'You changed the wake word many times. Try again later.');
+          const found = await soundsFor(word, this.providers);
+          if (found.error) throw bad(found.error);
+          v.word = word; v.sounds = found.sounds; v.sure = found.sure;
+        }
+        await this.svc.command(b.id, 'voice', v);
+        return this.stateOf(b);
+      }
+      case 'POST boards/:id/transcribe': {                  // a recording from the Voice page; it is not kept
+        if (!this.env.AI) throw new Fail(503, 'Speech is not available on this server.');
+        if (Number(req.headers.get('Content-Length')) > MAX_AUDIO) throw new Fail(413, 'That recording is too long. Keep it under 30 seconds.');
+        const bytes = new Uint8Array(await req.arrayBuffer());
+        if (bytes.length > MAX_AUDIO) throw new Fail(413, 'That recording is too long. Keep it under 30 seconds.');
+        if (!isWav(bytes)) throw bad('That is not a recording I can read.');
+        if (!this.allow(`stt:${user.id}`, 15, 60_000) || !this.allow(`sttday:${user.id}`, 300, 24 * HOUR)) throw new Fail(429, 'You reached the voice limit for now. Try again later, or type instead.');
+        const state = this.svc.getState(b.id);
+        const names = [...(state?.devices ?? []).map((d) => d.name), ...(state?.climate ? [state.climate.name] : [])];
+        let text; try { text = await transcribe(this.env.AI, bytes, names); } catch (err) { console.warn('speech failed', err.message); throw new Fail(503, 'Could not turn that into text. Try again.'); }
+        return { text: text.slice(0, 1000) };
+      }
       case 'POST boards/:id/pins': return this.setPins(b, await readBody(req, ['pins'], ['hw']));
       case 'GET boards/:id/messages': {
         const after = Number(url.searchParams.get('after') ?? 0);

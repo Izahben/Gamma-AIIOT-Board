@@ -80,6 +80,10 @@ assert.match(await run("return (await GammaUsbLink.loadFirmware([backendBase()+'
 assert.equal(await run("return Array.isArray(JSON.parse(GammaUsb.list()))"), true); ok('USB support is available');
 assert.equal(await run("return fetch('https://example.com/').then(()=>'open',()=>'blocked')"), 'blocked'); ok('other sites stay blocked');
 
+adb('shell', 'pm', 'grant', APP, 'android.permission.RECORD_AUDIO');
+assert.equal(await run("return navigator.mediaDevices.getUserMedia({audio:true}).then(s=>{s.getTracks().forEach(t=>t.stop());return 'recording'},e=>e.name)"), 'recording'); ok('the Voice page can use the microphone');
+assert.equal(await run("return navigator.mediaDevices.getUserMedia({video:true}).then(()=>'open',e=>e.name)").then((x) => x !== 'open'), true); ok('the camera stays blocked');
+
 await run("store.set('gamma.test','kept')"); await sleep(3000);
 adb('shell', 'am', 'force-stop', APP); run = await open(); await sleep(1500);
 assert.equal(await run("return store.get('gamma.test')"), 'kept'); ok('saved sign-ins survive closing the app');

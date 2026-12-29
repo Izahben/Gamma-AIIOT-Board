@@ -30,7 +30,9 @@ Gamma is an AI-powered IoT platform designed to let users interact with connecte
 - [x] AI chat that controls devices by name, reads the battery and checks the weather
 - [x] One chat history for the phone and the board
 - [x] Local control page on the board's own Wi-Fi when there is no internet
-- [ ] Talking to the board with its microphone and speaker
+- [x] Voice page: talk to Gamma from the website or the app
+- [x] The board wakes up when you say "Gamma" (recognised on the chip)
+- [ ] Full conversations through the board's microphone and speaker
 - [x] BMP280 or BME280 temperature sensor (I2C), read live by the AI
 
 ## Get started
@@ -59,4 +61,4 @@ reference/  earlier MQTT experiment, kept for reference
 docs/       setup guide, protocol, images
 ```
 
-Built with PlatformIO, ESPAsyncWebServer, AsyncTCP, [esptool-js](https://github.com/espressif/esptool-js) (Apache 2.0) and [usb-serial-for-android](https://github.com/mik3y/usb-serial-for-android) (MIT). The dashboard fonts are Syne and JetBrains Mono, under the SIL Open Font License.
+Built with PlatformIO, ESPAsyncWebServer, AsyncTCP, [esptool-js](https://github.com/espressif/esptool-js) (Apache 2.0) and [usb-serial-for-android](https://github.com/mik3y/usb-serial-for-android) (MIT). The dashboard fonts are Syne and JetBrains Mono, under the SIL Open Font License. The wake word uses Espressif's [esp-sr](https://github.com/espressif/esp-sr) MultiNet model (`firmware/models/`, ESPRESSIF MIT License).

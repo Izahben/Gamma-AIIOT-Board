@@ -114,8 +114,8 @@ async function call(method, path, body, retried = false) {
   try {
     res = await fetch(backendBase() + path, {
       method,
-      headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
+      headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': body instanceof Blob ? body.type : 'application/json' } : {}) },
+      body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(30000),
     });
   } catch { throw new ApiError('Could not reach the Gamma server. Check your internet connection.', 0); }
@@ -352,6 +352,91 @@ ROUTES.ask = (root) => {
   call('GET', boardPath('/messages?limit=50')).then((list) => { app.messages = list; paint(); }).catch(() => paint());
   paint();
 };
+
+// Press, talk, check the words, send. Nothing is sent to the AI before you tap Send.
+ROUTES.voice = (root) => {
+  const b = selected();
+  if (!b) return root.append(h('h1', {}, 'Voice'), noBoard('talk to Gamma'));
+  let session = null, busy = false;
+  const talk = h('button', { class: 'talk', type: 'button', 'aria-label': 'Start talking' }, h('span', { class: 'talk-ico', 'aria-hidden': 'true' }), h('span', { class: 'talk-label' }, 'Tap to talk'));
+  const label = talk.querySelector('.talk-label');
+  const status = h('p', { class: 'status', role: 'status' });
+  const words = h('textarea', { id: 'voice-text', rows: '3', maxlength: '1000', placeholder: 'What you say appears here. You can correct it before sending.', 'aria-label': 'What you said' });
+  const send = h('button', { class: 'btn btn-accent grow', type: 'button', disabled: true }, 'Send to Gamma');
+  const clear = h('button', { class: 'btn', type: 'button' }, 'Clear');
+  const answer = h('div', { class: 'msg assistant hidden', id: 'voice-answer', role: 'log', 'aria-live': 'polite' });
+  const say = (t, cls = '') => { status.className = 'status ' + cls; status.textContent = t; };
+  const paint = () => { send.disabled = busy || Boolean(session) || !words.value.trim(); };
+  words.addEventListener('input', paint);
+  clear.addEventListener('click', () => { words.value = ''; answer.classList.add('hidden'); say(''); paint(); });
+
+  talk.addEventListener('click', async () => {
+    if (session) return session.stop();
+    if (busy) return;
+    busy = true; paint(); say('');
+    try {
+      session = await GammaRecorder.start({ onLevel: (v) => talk.style.setProperty('--level', v.toFixed(2)) });
+      talk.classList.add('on'); label.textContent = 'Listening… tap to stop'; talk.setAttribute('aria-label', 'Stop');
+      const audio = await session.done;
+      session = null; talk.classList.remove('on'); label.textContent = 'One moment…';
+      if (!audio) return say('I did not catch that. Say it again.', 'bad');
+      const { text } = await call('POST', boardPath('/transcribe'), audio);
+      if (!text) return say('I did not catch that. Say it again.', 'bad');
+      words.value = (words.value.trim() ? words.value.trim() + ' ' : '') + text;
+      say('Check the words, then send.', 'good');
+    } catch (e) { say(e.message, 'bad'); }
+    finally { session = null; busy = false; talk.classList.remove('on'); talk.style.setProperty('--level', 0); label.textContent = 'Tap to talk'; talk.setAttribute('aria-label', 'Start talking'); paint(); }
+  });
+
+  send.addEventListener('click', async () => {
+    const text = words.value.trim(); if (!text || busy) return;
+    busy = true; paint(); say('Gamma is working on it…');
+    try {
+      const out = await call('POST', boardPath('/chat'), { message: text });
+      if (out.state) app.state = out.state;
+      answer.textContent = out.reply; answer.classList.remove('hidden'); words.value = ''; say('');
+    } catch (e) { say(e.message, 'bad'); }
+    finally { busy = false; paint(); }
+  });
+
+  const card = h('div', {});
+  let shown = '';
+  const paintCard = () => {
+    const v = app.state?.voice, key = JSON.stringify([v?.on, v?.word, v?.sensitivity, v?.volume, selected()?.online]);
+    if (key !== shown) { shown = key; card.replaceChildren(...boardVoice(v)); }
+    const s = $('board-hears'); if (s && v) { s.textContent = !selected()?.online ? 'Board offline' : v.on ? `${v.status}${v.wakes ? ` · heard "${v.word}" ${v.wakes} time${v.wakes === 1 ? '' : 's'}` : ''}` : 'Off'; }
+  };
+  root.append(h('h1', {}, 'Voice'), h('p', { class: 'muted' }, 'Tell Gamma what to do. Your recording is turned into text and not kept.'), offlineBanner(),
+    h('div', { class: 'card voice-card' }, talk, status, words, h('div', { class: 'row' }, send, clear), answer), h('h2', {}, 'The board\'s own ears'), card);
+  view.update = paintCard; paintCard();
+};
+
+const WAKE_WORDS = ['Gamma', 'Computer', 'Jarvis', 'Atlas', 'Zara', 'Friday', 'Titan'];
+function boardVoice(v) {
+  if (!v) return [h('div', { class: 'card' }, h('p', {}, 'This board has older firmware without a wake word. '), h('p', {}, h('a', { class: 'btn', href: '#firmware' }, 'Update it over USB')))];
+  const online = Boolean(selected()?.online), st = h('p', { class: 'status', role: 'status' });
+  const on = h('input', { type: 'checkbox', id: 'bv-on', checked: v.on, disabled: !online });
+  const sens = h('select', { id: 'bv-sens', disabled: !online }, ...[['1', 'Low: fewer false alarms'], ['2', 'Normal'], ['3', 'High: hears you more easily']].map(([k, t]) => h('option', { value: k, selected: Number(k) === v.sensitivity }, t)));
+  const vol = h('input', { type: 'range', id: 'bv-vol', min: '0', max: '100', step: '5', value: String(v.volume), disabled: !online });
+  const save = async (body) => { st.className = 'status'; st.textContent = ''; try { app.state = await call('POST', boardPath('/voice'), body); toast('Saved on the board.'); view.update?.(); } catch (e) { st.className = 'status bad'; st.textContent = e.message; } };
+  // wake word: a suggestion or any word of your own
+  const known = WAKE_WORDS.find((w) => w.toLowerCase() === v.word.toLowerCase());
+  const pick = h('select', { id: 'bv-word', disabled: !online }, ...WAKE_WORDS.map((w) => h('option', { value: w, selected: w === known }, w)), h('option', { value: '', selected: !known }, 'Another word…'));
+  const own = h('input', { id: 'bv-own', maxlength: '20', placeholder: 'Type a word or name', autocomplete: 'off', value: known ? '' : v.word, class: known ? 'hidden' : '', 'aria-label': 'Your wake word', disabled: !online });
+  const set = h('button', { class: 'btn btn-accent btn-sm', type: 'submit', disabled: !online }, 'Save wake word');
+  pick.addEventListener('change', () => { own.classList.toggle('hidden', pick.value !== ''); if (!pick.value) own.focus(); });
+  const wordForm = h('form', { class: 'field', onsubmit: async (e) => {
+    e.preventDefault(); const word = (pick.value || own.value).trim(); if (!word) return own.focus();
+    set.disabled = true; st.className = 'status'; st.textContent = 'Teaching the board…';
+    try { app.state = await call('POST', boardPath('/voice'), { word }); st.textContent = ''; toast(`Saved. Now say "${word}".`); view.update?.(); }
+    catch (err) { st.className = 'status bad'; st.textContent = err.message; } finally { set.disabled = false; }
+  } }, h('label', { for: 'bv-word' }, 'Wake word'), h('div', { class: 'row' }, h('div', { class: 'grow' }, pick), set), own, h('p', { class: 'hint' }, 'Gamma, Computer and Jarvis are the most reliable. For your own word, use two or more syllables and adjust the sensitivity. "Hey" in front works too.'));
+  on.addEventListener('change', () => save({ on: on.checked })); sens.addEventListener('change', () => save({ sensitivity: Number(sens.value) })); vol.addEventListener('change', () => save({ volume: Number(vol.value) }));
+  return [h('div', { class: 'card' }, h('div', { class: 'row' }, on, h('label', { for: 'bv-on', class: 'grow' }, `Listen for "${v.word}"`)),
+    h('p', { class: 'hint', id: 'board-hears' }), wordForm, h('div', { class: 'field' }, h('label', { for: 'bv-sens' }, 'Sensitivity'), sens),
+    h('div', { class: 'field' }, h('label', { for: 'bv-vol' }, 'Speaker volume'), vol), st,
+    h('p', { class: 'hint' }, 'The board waits for the word on its own chip; no sound leaves it. It beeps when it hears you. Talking with it comes next.'))];
+}
 
 const GPIO_LABEL = { mic_sck: 'Mic clock (SCK)', mic_ws: 'Mic word select (WS)', mic_sd: 'Mic data (SD)',
   amp_bclk: 'Speaker clock (BCLK)', amp_lrc: 'Speaker word select (LRC)', amp_din: 'Speaker data (DIN)',
@@ -608,7 +693,7 @@ ROUTES.settings = (root) => {
     up && h('h2', {}, 'App version'), up?.card,
     window.GammaBoard ? null : h('h2', {}, 'Android app'),
     window.GammaBoard ? null : h('div', { class: 'card' }, h('p', {}, 'Install Gamma on your phone. It can also flash a board over a USB cable.'), h('p', {}, h('a', { class: 'btn btn-accent', href: APK_URL, rel: 'noopener' }, 'Download the APK'))),
-    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Chat history is kept with your board and deleted when you unlink it.')));
+    h('h2', {}, 'About'), h('div', { class: 'card' }, h('p', { class: 'hint' }, 'What you type or say to Gamma is sent to an AI service to be answered. Recordings from the Voice page are turned into text and not kept. Chat history is kept with your board and deleted when you unlink it.')));
   view.update = paint;
 };
 

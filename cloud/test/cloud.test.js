@@ -260,3 +260,37 @@ test('board status: the AI sees the real setup', async (t) => {
   assert.equal(r.online, true); assert.equal(r.hardware_pins.oled_sda, 10); assert.equal(r.devices[1].controls, 'Beta'); assert.equal(r.temperature_sensor, 'none set up');
   assert.ok(!/ssid|192\.168/.test(JSON.stringify(r)), 'network name and address are not sent to the AI'); board.close();
 });
+
+const wav = (n) => { const b = Buffer.alloc(44 + n); b.write('RIFF', 0); b.write('WAVE', 8); return b; };
+test('voice page: a recording becomes text, for the owner only', async (t) => {
+  const s = await startServer({ hears: '(hint)' }); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A, LED);
+  const send = (body, tok = TOKEN_A) => fetch(`${s.base}/v1/boards/${id}/transcribe`, { method: 'POST', headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'audio/wav' }, body }).then(async (r) => ({ status: r.status, json: await r.json() }));
+  const ok = await send(wav(3200)); assert.equal(ok.status, 200); assert.match(ok.json.text, /Beta/, 'the model is told the device names'); assert.match(ok.json.text, / 4328$/);
+  assert.equal((await send(wav(3200), TOKEN_B)).status, 404); assert.equal((await send(Buffer.from('not audio at all'.repeat(9)))).status, 400);
+  assert.equal((await send(wav(1_100_000))).status, 413);
+  for (let i = 0; i < 14; i++) await send(wav(100));
+  assert.equal((await send(wav(100))).status, 429); board.close();
+});
+
+test('board voice settings: saved on the board, checked, and shown', async (t) => {
+  const s = await startServer(); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A);
+  const post = (b, tok = TOKEN_A) => s.call('POST', `/v1/boards/${id}/voice`, tok, b);
+  assert.deepEqual((await post({ on: true, sensitivity: 3, volume: 20 })).json.voice, { on: true, word: 'Gamma', sensitivity: 3, volume: 20, status: 'listening', level: 40, wakes: 0 });
+  for (const b of [{ sensitivity: 4 }, { volume: -1 }, { on: 'yes' }, { other: 1 }]) assert.equal((await post(b)).status, 400);
+  assert.equal((await post({ volume: 5 }, TOKEN_B)).status, 404); board.close();
+});
+
+test('wake word: any word is turned into sounds and sent to the board', async (t) => {
+  const said = { Izzy: '["IH Z IY"]', Bob: 'Sure! ["B AA B"]', Simisola: '["S IY M IY S AO L AA", "S IH M IH S OW L AH"]', Junk: 'no idea', Broken: '["XX YY"]' };
+  const s = await startServer({ ai: { one: (b) => text(said[b.messages[1].content]) } }); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A);
+  const post = (word) => s.call('POST', `/v1/boards/${id}/voice`, TOKEN_A, { word });
+  const g = await post(' jarvis '); assert.equal(g.json.voice.word, 'jarvis'); assert.deepEqual([board.voice.sounds, board.voice.sure], [['qnRVgS', 'qnVgS'], 0.06]); assert.equal(s.log.one.length, 0, 'known words need no AI');
+  await post('Simisola'); assert.deepEqual(board.voice.sounds, ['SmMmSeLn', 'SgMgSbLc']);
+  assert.match((await post('Bob')).json.error, /too short/); assert.match((await post('Izzy')).json.error, /too short/);
+  assert.match((await post('Junk')).json.error, /Could not work out/); assert.match((await post('Broken')).json.error, /Could not work out/);
+  for (const w of ['', 'x', '<b>hi</b>', 'a'.repeat(30), 5]) assert.equal((await post(w)).status, 400);
+  assert.equal(board.voice.word, 'Simisola'); board.close();
+});

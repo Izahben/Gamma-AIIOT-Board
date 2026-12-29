@@ -42,7 +42,14 @@ export function sanitizeState(raw) {
     if (typeof raw.hw.batteryFitted === 'boolean') hw.batteryFitted = raw.hw.batteryFitted;
     if (Number.isFinite(raw.hw.batteryRatio) && raw.hw.batteryRatio >= 1 && raw.hw.batteryRatio <= 10) hw.batteryRatio = raw.hw.batteryRatio;
   }
-  return { info, devices, blocked, pins, hw, climate: sanitizeClimate(raw.climate) };
+  return { info, devices, blocked, pins, hw, climate: sanitizeClimate(raw.climate), voice: sanitizeVoice(raw.voice) };
+}
+
+// The board's microphone and wake word: null on firmware without them.
+export function sanitizeVoice(v) {
+  if (!v || typeof v !== 'object' || typeof v.on !== 'boolean') return null;
+  return { on: v.on, word: typeof v.word === 'string' && v.word ? v.word.slice(0, 20) : 'Gamma', sensitivity: int(v.sensitivity, 1, 3) ? v.sensitivity : 2, volume: int(v.volume, 0, 100) ? v.volume : 60,
+    status: typeof v.status === 'string' ? v.status.slice(0, 80) : '', level: int(v.level, 0, 32767) ? v.level : 0, wakes: int(v.wakes, 0, 1e9) ? v.wakes : 0 };
 }
 
 // The temperature sensor: null when none is set up, ok:false when it does not answer.

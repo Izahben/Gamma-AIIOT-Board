@@ -41,6 +41,11 @@ jobs:
           curl -sSfL https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20250817/qemu-xtensa-softmmu-esp_develop_9.2.2_20250817-x86_64-linux-gnu.tar.xz | tar xJ -C "$RUNNER_TEMP"
           echo | openssl s_client -connect gamma.aiiotboard.workers.dev:443 -servername gamma.aiiotboard.workers.dev 2>/dev/null | sed -n '/Certificate chain/,/Server certificate/p' | grep -E ' s:| i:'
           node cloud/tools/board-check.mjs "$RUNNER_TEMP/qemu/bin/qemu-system-xtensa" firmware/.pio/build/emulator
+      - name: Say "Gamma" to an emulated board
+        run: |
+          sudo apt-get install -y -qq libttspico-utils flite espeak-ng sox > /dev/null
+          python3 firmware/test/make_audio.py "$RUNNER_TEMP/audio"
+          node cloud/tools/voice-check.mjs "$RUNNER_TEMP/qemu/bin/qemu-system-xtensa" firmware/.pio/build/emulator "$RUNNER_TEMP/audio"
 
   android:
     runs-on: ubuntu-latest
@@ -60,7 +65,7 @@ jobs:
           python3 scripts/build_android.py
           python3 scripts/build_screens.py
           unzip -l .build/android/Gamma.apk | grep -E 'assets/|classes.dex'
-          for f in index.html app.js usb.js app.css config.json vendor/esptool.js firmware/manifest.json firmware/gamma.bin; do unzip -l .build/android/Gamma.apk | grep -q "assets/$f" || { echo "::error::$f is missing from the APK"; exit 1; }; done
+          for f in index.html app.js usb.js voice.js app.css config.json vendor/esptool.js firmware/manifest.json firmware/gamma.bin; do unzip -l .build/android/Gamma.apk | grep -q "assets/$f" || { echo "::error::$f is missing from the APK"; exit 1; }; done
       - uses: actions/upload-artifact@v4
         with: { name: Gamma-apk, path: .build/android/Gamma.apk }
       - uses: actions/upload-artifact@v4

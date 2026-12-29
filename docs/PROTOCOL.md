@@ -99,3 +99,9 @@ The AI decides what the number means, so send raw facts:
 
 Every request carries `Authorization: Bearer <Supabase access token>`; all routes are in `cloud/src/hub-object.js`.
 Live updates: `wss://HOST/v1/ws`, first message `{"t":"auth","token":"…"}`.
+
+### Voice
+
+`voice` command: `{"on":true,"sensitivity":2,"volume":60,"word":"Jarvis","sounds":["qnRVgS"],"sure":0.06}` (all optional; `sounds` and `sure`
+come with `word`). The state then holds `"voice":{"on":true,"word":"Jarvis","sensitivity":2,"volume":60,"status":"listening","level":40,"wakes":3}`.
+The board sends the event `wake` when it hears the word. Sound never leaves the board for this.

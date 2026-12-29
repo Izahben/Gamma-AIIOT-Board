@@ -9,7 +9,7 @@ function outside({ name, baseUrl, key, model }, fetchImpl) {
     try {
       const res = await fetchImpl(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, ...body, tool_choice: 'auto', max_tokens: 800 }), signal: AbortSignal.timeout(TIMEOUT),
+        body: JSON.stringify({ model, ...body, ...(body.tools ? { tool_choice: 'auto' } : {}), max_tokens: 800 }), signal: AbortSignal.timeout(TIMEOUT),
       });
       if (!res.ok) {
         const after = Number(res.headers.get('retry-after'));

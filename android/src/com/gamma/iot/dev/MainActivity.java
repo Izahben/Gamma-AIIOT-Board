@@ -1,7 +1,9 @@
 package com.gamma.iot.dev;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
 import android.net.Network;
@@ -11,6 +13,7 @@ import android.net.RouteInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -54,6 +57,7 @@ public final class MainActivity extends Activity {
     private WebView webView;
     private UsbBridge usbBridge;
     private Updates updates;
+    private PermissionRequest microphoneRequest;      // waiting for the user to answer Android
 
     private final ConnectivityManager.NetworkCallback wifiMonitor = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -93,7 +97,7 @@ public final class MainActivity extends Activity {
         webView.getSettings().setAllowFileAccess(false);
         webView.getSettings().setAllowContentAccess(false);
         webView.setWebViewClient(new DashboardClient());
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new Microphone());
         webView.addJavascriptInterface(new BoardBridge(), "GammaBoard");
         usbBridge = new UsbBridge(this, event -> runOnUiThread(() -> {
             if (webView != null) webView.evaluateJavascript("window.gammaUsbEvent&&window.gammaUsbEvent(" + event + ")", null);
@@ -150,6 +154,38 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** Lets the Voice page record, after Android has asked the user. Nothing else (camera, location) is ever granted. */
+    private final class Microphone extends WebChromeClient {
+        @Override
+        public void onPermissionRequest(PermissionRequest request) {
+            boolean ours = dashboardOrigin(request.getOrigin()) && request.getResources().length == 1
+                    && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]);
+            if (!ours) {
+                request.deny();
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                request.grant(request.getResources());
+            } else {
+                if (microphoneRequest != null) microphoneRequest.deny();
+                microphoneRequest = request;
+                requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, 1);
+            }
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (request.equals(microphoneRequest)) microphoneRequest = null;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        PermissionRequest waiting = microphoneRequest;
+        microphoneRequest = null;
+        if (waiting == null) return;
+        if (results.length == 1 && results[0] == PackageManager.PERMISSION_GRANTED) waiting.grant(waiting.getResources());
+        else waiting.deny();
+    }
+
     private static InetAddress boardAddress() {
         try {
             return InetAddress.getByAddress(new byte[] { (byte) 192, (byte) 168, 4, 1 });
@@ -159,7 +195,7 @@ public final class MainActivity extends Activity {
     }
 
     private static String buildPolicy(String connect) {
-        return "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        return "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; "
                 + "style-src 'self' 'unsafe-inline'; connect-src " + connect + "; frame-src 'none'; object-src 'none'; "
                 + "base-uri 'none'; form-action 'none'";
     }

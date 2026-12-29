@@ -27,6 +27,7 @@ export class SimBoard {
     this.devices = [];
     this.pins = { mic_sck: 4, mic_ws: 5, mic_sd: 6, amp_bclk: 7, amp_lrc: 8, amp_din: 9, oled_sda: 10, oled_scl: 11, batt_adc: 1, sensor_sda: null, sensor_scl: null };
     this.climate = null;
+    this.voice = { on: true, word: 'Gamma', sensitivity: 2, volume: 60, status: 'listening', level: 40, wakes: 0 };
     this.plugged = { chip: 'BME280', tempC: 28.4, humidity: 61, pressure: 1008.2 };   // what is wired up; null = nothing
     this.hw = { batteryFitted: true, batteryRatio: 2 };
     this.pending = new Map();
@@ -62,7 +63,7 @@ export class SimBoard {
   fullState() {
     const blocked = {};
     for (let g = 0; g <= 48; g++) { const why = BLOCKED(g); if (why) blocked[g] = why; }
-    return { info: this.info(), devices: this.devices.map((d) => ({ ...d })), blocked, pins: { ...this.pins }, hw: { ...this.hw }, climate: this.readClimate() };
+    return { info: this.info(), devices: this.devices.map((d) => ({ ...d })), blocked, pins: { ...this.pins }, hw: { ...this.hw }, climate: this.readClimate(), voice: this.voice };
   }
 
   connect() {
@@ -162,6 +163,7 @@ export class SimBoard {
         if (!this.plugged) return this.#reply(id, false, 'No BMP280 or BME280 answered. Check VCC (3.3 V), GND, SDA and SCL');
         this.climate = args.name; this.pins.sensor_sda = args.sda; this.pins.sensor_scl = args.scl;
         return this.#reply(id, true, this.fullState());
+      case 'voice': Object.assign(this.voice, args); return this.#reply(id, true, this.fullState());
       case 'climate_off':
         this.climate = this.pins.sensor_sda = this.pins.sensor_scl = null;
         return this.#reply(id, true, this.fullState());

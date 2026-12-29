@@ -8,6 +8,7 @@
 #include "display.h"
 #include "net.h"
 #include "settings.h"
+#include "voice.h"
 
 extern DeviceStore devices;
 extern const uint8_t caBundleStart[] asm("_binary_x509_crt_bundle_start");
@@ -130,7 +131,7 @@ static void command(JsonDocument& msg) {
     data["gpio"] = gpio; data["angle"] = angle; full = false;
   } else if (op == "pins") {
     err = settings.setPins(a["pins"], a["hw"]);
-    if (!err.length()) { display::begin(); climate::begin(); }
+    if (!err.length()) { display::begin(); climate::begin(); voice::begin(); }
   } else if (op == "sensors") {
     battery(data["battery"].to<JsonObject>());
     climate::readNow();
@@ -138,6 +139,8 @@ static void command(JsonDocument& msg) {
     full = false;
   } else if (op == "climate") {
     err = climate::set(a["name"] | "", a["sda"] | -1, a["scl"] | -1);
+  } else if (op == "voice") {
+    err = voice::set(a);
   } else if (op == "climate_off") {
     climate::remove();
   } else {

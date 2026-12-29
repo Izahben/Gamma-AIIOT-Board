@@ -73,7 +73,7 @@ const GammaUsbLink = (() => {
         const parts = await Promise.all(manifest.parts.map(async (p) => {
           const data = new Uint8Array(await (await get(p.file)).arrayBuffer());
           if (data.length !== p.size || await sha256(data) !== p.sha256) throw new Error(`${p.file} arrived damaged`);
-          return { data, address: p.offset };
+          return { data, address: p.offset, md5: p.md5 };
         }));
         return { version: manifest.version, parts };
       } catch (e) { last = e; }
@@ -92,12 +92,19 @@ const GammaUsbLink = (() => {
         throw new Error(`The board did not enter flashing mode. Hold BOOT, tap RESET, release BOOT, then try again. (${e.message || e})`);
       }
       if (!/ESP32-S3/i.test(chip)) throw new Error(`This is an ${chip}, but Gamma needs an ESP32-S3.`);
-      const total = firmware.parts.reduce((n, p) => n + p.data.length, 0);
-      onStatus(erase ? 'Erasing, then writing. This can take a minute…' : 'Writing the firmware…');
-      await loader.writeFlash({ fileArray: firmware.parts, flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: erase, compress: true,
+      // The speech files are the largest part and rarely change: leave them if the board already has them.
+      const parts = [];
+      for (const p of firmware.parts) {
+        let same = false;
+        if (!erase && p.md5 && p.data.length > 1e6 && p.address > 0x400000) { onStatus('Checking what is already installed…'); same = await loader.flashMd5sum(p.address, p.data.length).then((m) => m === p.md5, () => false); }
+        if (!same) parts.push(p);
+      }
+      const total = parts.reduce((n, p) => n + p.data.length, 0);
+      onStatus(erase ? 'Erasing, then writing. This can take two minutes…' : parts.length < firmware.parts.length ? 'Writing the firmware…' : 'Writing the firmware. This takes about two minutes…');
+      await loader.writeFlash({ fileArray: parts, flashMode: 'keep', flashFreq: 'keep', flashSize: 'keep', eraseAll: erase, compress: true,
         reportProgress: (i, written, size) => {
-          const before = firmware.parts.slice(0, i).reduce((n, p) => n + p.data.length, 0);
-          onProgress((before + firmware.parts[i].data.length * (written / size)) / total);
+          const before = parts.slice(0, i).reduce((n, p) => n + p.data.length, 0);
+          onProgress((before + parts[i].data.length * (written / size)) / total);
         } });
       onProgress(1);
       onStatus('Restarting the board…');

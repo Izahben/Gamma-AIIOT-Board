@@ -11,6 +11,7 @@
 #include "net.h"
 #include "settings.h"
 #include "usb_link.h"
+#include "voice.h"
 #include "web_assets.h"   // generated from web/ by scripts/embed_web.py
 
 AsyncWebServer server(80);
@@ -49,6 +50,7 @@ void buildState(JsonDocument& doc) {
   devices.toJson(doc);
   settings.toJson(doc);
   climate::toJson(doc);
+  voice::toJson(doc);
   JsonObject blocked = doc["blocked"].to<JsonObject>();   // pins the app should refuse up front
   for (int g = 0; g <= 48; g++) {
     if (const char* why = DeviceStore::pinBlockReason(g)) blocked[String(g)] = why;
@@ -261,6 +263,7 @@ void setup() {
   display::show("Gamma", "Starting...", "", GAMMA_FW_VERSION);
   inputEvents = xQueueCreate(16, sizeof(InputEvent));
   xTaskCreate(inputTask, "inputs", 4096, nullptr, 2, nullptr);
+  voice::begin();
   WiFi.persistent(false);
   net::begin();
   applyWifi();
@@ -276,6 +279,13 @@ void loop() {
   usb::loop();
   inputLoop();
   climate::loop();
+  if (voice::changed()) cloud::pushState();
+  if (voice::heard()) {
+    voice::beep();
+    display::flash("I heard " + voice::name() + "!", 2000);
+    cloud::event("wake", "The board heard \"" + voice::name() + "\"");
+    cloud::pushState();
+  }
   screenLoop();
   display::loop();
   delay(2);

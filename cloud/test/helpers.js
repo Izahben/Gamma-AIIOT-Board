@@ -23,7 +23,7 @@ export const lastRole = (b) => b.messages.at(-1).role;
 export const scripted = (name, args, final) => (b) => (lastRole(b) === 'tool' ? text(final) : toolCall(name, args));
 
 // ai: { providerName: (body) => message | {status, retryAfter} }
-export async function startServer({ ai = {}, bindings = {}, supabase, appDir } = {}) {
+export async function startServer({ ai = {}, bindings = {}, supabase, appDir, hears } = {}) {
   const log = Object.fromEntries(Object.keys(ai).map((k) => [k, []]));
   const outboundService = async (req) => {
     const u = new URL(req.url);
@@ -43,18 +43,23 @@ export async function startServer({ ai = {}, bindings = {}, supabase, appDir } =
     return new MfResponse('blocked in tests: ' + req.url, { status: 599 });
   };
   const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2' };
-  const mf = new Miniflare({
+  const main = {
+    name: 'gamma',
     modules: true, modulesRules: [{ type: 'ESModule', include: ['**/*.js'] }], scriptPath: path.join(dist, 'index.js'), modulesRoot: dist,
     compatibilityDate: '2026-07-15', compatibilityFlags: ['nodejs_compat'],
     durableObjects: { HUB: { className: 'GammaHub', useSQLite: true } },
     bindings: { SUPABASE_URL: 'https://fake.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
       AI_PROVIDERS: JSON.stringify(Object.keys(ai).map((name) => ({ name, baseUrl: `https://${name}.ai.test/v1`, key: 'top-secret-key', model: 'm' }))), ...bindings },
-    serviceBindings: { ASSETS: (req) => {
+    serviceBindings: { ...(hears ? { AI: { name: 'ai', entrypoint: 'Speech' } } : {}), ASSETS: (req) => {
       const p = new URL(req.url).pathname, f = path.join(appDir ?? '/nonexistent', p === '/' ? 'index.html' : p);
       return fs.existsSync(f) && fs.statSync(f).isFile() ? new MfResponse(fs.readFileSync(f), { headers: { 'content-type': types[path.extname(f)] ?? 'application/octet-stream' } }) : new MfResponse('not found', { status: 404 });
     } },
     outboundService,
-  });
+  };
+  // Stands in for Workers AI: "hears" the given words, and repeats the hint it was given when hears is '(hint)'.
+  const mf = new Miniflare({ workers: [main, ...(hears ? [{ name: 'ai', modules: true, compatibilityDate: '2026-07-15', script: `import { WorkerEntrypoint } from 'cloudflare:workers';
+    export default { fetch() { return new Response('') } };
+    export class Speech extends WorkerEntrypoint { run(model, input) { return { text: ${JSON.stringify(hears)} === '(hint)' ? input.initial_prompt + ' ' + input.audio.length : ${JSON.stringify(hears)} }; } }` }] : [])] });
   const base = String(await mf.ready).replace(/\/$/, '').replace('localhost', '127.0.0.1');
 
   async function call(method, p, token, body) {

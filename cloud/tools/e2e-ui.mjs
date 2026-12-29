@@ -29,18 +29,18 @@ const appDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gamma-app-')); fs.cpSync(p
 fs.writeFileSync(path.join(appDir, 'config.json'), JSON.stringify({ projectUrl: sbUrl, publishableKey: 'sb_publishable_test', backendUrl: '' }));
 if (SIM_FIRMWARE) {
   const data = fs.readFileSync(SIM_FIRMWARE); fs.writeFileSync(path.join(appDir, 'firmware/gamma.bin'), data);
-  const mf = JSON.parse(fs.readFileSync(path.join(appDir, 'firmware/manifest.json'))); Object.assign(mf.parts.find((p) => p.file === 'gamma.bin'), { size: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex') });
+  const mf = JSON.parse(fs.readFileSync(path.join(appDir, 'firmware/manifest.json'))); Object.assign(mf.parts.find((p) => p.file === 'gamma.bin'), { size: data.length, sha256: crypto.createHash('sha256').update(data).digest('hex'), md5: undefined });
   fs.writeFileSync(path.join(appDir, 'firmware/manifest.json'), JSON.stringify(mf));
 }
 const csp = /Content-Security-Policy: (.*)/.exec(fs.readFileSync(path.join(appDir, '_headers'), 'utf8'))[1].replace(/https:\/\/\S+\.supabase\.co/, sbUrl);
 
 const say = (content) => ({ role: 'assistant', content });
-const s = await startServer({ appDir, supabase: (req, u, R) => { const user = tokens.get((req.headers.get('authorization') ?? '').slice(7)); return user ? R.json(user) : R.json({}, { status: 401 }); },
+const s = await startServer({ appDir, hears: 'Turn on Beta.', supabase: (req, u, R) => { const user = tokens.get((req.headers.get('authorization') ?? '').slice(7)); return user ? R.json(user) : R.json({}, { status: 401 }); },
   ai: { one: (b) => { const user = b.messages.findLast((m) => m.role === 'user').content; return b.messages.at(-1).role === 'tool' ? say('Done: Beta is now on.') : /turn on/i.test(user)
     ? { role: 'assistant', content: null, tool_calls: [{ id: 'c', type: 'function', function: { name: 'set_device', arguments: '{"name":"Beta","on":true}' } }] } : say('Hello from Gamma.'); } } });
 
 const board = new SimBoard({ baseUrl: s.base }); board.devices.push({ gpio: 12, name: 'Beta', type: 'led', on: false });
-await board.register(); await board.connect(); const { code } = await board.getCode();
+await board.register(); await board.connect(); setInterval(() => { try { board.ws.send('ping'); } catch { /* between connections */ } }, 20000).unref(); const { code } = await board.getCode();
 const dev = (name) => board.devices.find((d) => d.name === name);
 const until = async (f) => { for (let i = 0; i < 100; i++) { if (f()) return; await sleep(50); } throw new Error('condition never became true: ' + f); };
 
@@ -57,7 +57,7 @@ const relay = new WebSocketServer({ port: 0, host: '127.0.0.1' });
 let resets = 0;
 relay.on('connection', (w) => { usbSocket = w; w.on('message', async (d, bin) => { if (bin) chipSocket.write(d); else { resets++; await powerChip(false); } }); });
 
-const browser = await chromium.launch({ args: ['--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets'] }); const errors = []; let step = '';
+const browser = await chromium.launch({ args: ['--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }); const errors = []; let step = '';
 const ok = (m) => console.log('  ok  ' + m);
 try {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 800 } });
@@ -87,9 +87,10 @@ try {
   if (QEMU) {
     step = 'flash'; fs.writeFileSync(flashFile, Buffer.alloc(16 * 1024 * 1024, 0xff)); await powerChip(true);
     await go('firmware'); await page.click('button:has-text("Flash the board")'); await see('progress:not(.hidden)', { timeout: 60000 }); await shot('04-flashing');
-    await see('.status.good:has-text("installed and running")', { timeout: 90000 }); assert.equal(resets, 1); ok('flashed an ESP32-S3 over its serial port; Gamma booted and answered');
+    await see('.status.good:has-text("installed and running")', { timeout: 300000 }); assert.equal(resets, 1);
+    await powerChip(true); await page.click('button:has-text("Flash the board")'); await see('text=Writing the firmware', { timeout: 60000 }); await see('.status.good:has-text("installed and running")', { timeout: 120000 }); assert.equal(resets, 2); assert.ok(!/0x810000/.test((await page.locator('.log').textContent()).split('Detecting').pop()), 'speech files are not written twice'); ok('flashed an ESP32-S3 over its serial port; Gamma booted and answered');
     await page.fill('#wifi-ssid', 'Home'); await page.fill('#wifi-pass', 'short'); await page.click('button:has-text("Connect the board")'); await see('.status.bad:has-text("8 or more")');
-    await page.fill('#wifi-pass', 'long enough'); await page.click('button:has-text("Connect the board")'); await see('text=Joining Home'); await shot('05-wifi'); ok('Wi-Fi saved on the board over the cable');
+    await page.fill('#wifi-pass', 'long enough'); await page.click('button:has-text("Connect the board")'); await see('text=/Joining Home|On Wi-Fi/'); await shot('05-wifi'); ok('Wi-Fi saved on the board over the cable');
     chip.kill();
   } else { step = 'no usb'; await go('firmware'); await see('h1:has-text("Firmware")'); }
 
@@ -107,6 +108,11 @@ try {
   board.plugged = { ...plugged, tempC: 30.1 }; board.push(); await see('.reading:has-text("30.1 °C")'); await shot('11-temperature'); ok('temperature sensor: missing one refused, found one saved, reading updates live');
   step = 'live'; await go('things'); await see('text=RELEASED'); board.press(14); await see('.toast:has-text("Door was pressed")'); await see('text=PRESSED'); assert.equal(dev('Beta').on, false); ok('pressing the real button toggles the LED and shows on the phone');
   await page.locator('input[type=range]').fill('45'); await until(() => dev('Arm').angle === 45); ok('servo to 45°');
+  step = 'voice'; dev('Beta').on = false; await go('voice'); await page.click('.talk'); await see('.talk.on'); await sleep(1500); await shot('12-voice'); await page.click('.talk');
+  await page.waitForFunction(() => document.getElementById('voice-text').value === 'Turn on Beta.', null, { timeout: 8000 }); assert.equal(dev('Beta').on, false, 'nothing happens before Send');
+  await page.fill('#voice-text', 'Turn on Beta'); await page.click('text=Send to Gamma'); await see('#voice-answer:has-text("Beta is now on")'); assert.equal(dev('Beta').on, true); await shot('13-voice-answer');
+  await page.selectOption('#bv-sens', '3'); await see('text=Saved on the board.'); assert.equal(board.voice.sensitivity, 3); await page.selectOption('#bv-word', 'Jarvis'); await page.click('text=Save wake word'); await see('text=Listen for "Jarvis"'); assert.equal(board.voice.word, 'Jarvis'); assert.deepEqual(board.voice.sounds, ['qnRVgS', 'qnVgS']); await page.locator('#bv-word').scrollIntoViewIfNeeded(); await shot('14-wake-word'); ok('voice: record, correct the text, send, and the board acts; wake word settings saved');
+
   step = 'ask'; await go('ask'); await page.fill('#ask-input', 'Turn on Beta'); await page.press('#ask-input', 'Enter'); await see('.msg.assistant:has-text("Beta is now on")'); assert.equal(dev('Beta').on, true);
   await board.say('hello gamma'); await see('.msg.user:has-text("Gamma board")'); await see('text=Hello from Gamma'); await shot('08-ask'); await page.reload(); await see('.msg.user:has-text("Turn on Beta")'); ok('AI acts on the board; board chat appears on the phone; history survives a reload');
   step = 'layout'; for (const r of ['home', 'ask', 'things', 'configure', 'firmware', 'boards', 'settings', 'account']) { await go(r); await sleep(80); assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), r + ' scrolls sideways'); assert.ok(!/\b(null|undefined|NaN)\b/.test(await page.innerText('#view')), r + ' shows a raw value'); } ok('all pages fit a phone, no stray values');

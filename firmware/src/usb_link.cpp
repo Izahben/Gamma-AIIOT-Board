@@ -8,6 +8,7 @@
 #include "display.h"
 #include "net.h"
 #include "settings.h"
+#include "voice.h"
 
 void applyWifi();   // main.cpp
 
@@ -33,6 +34,7 @@ static void info(JsonDocument& d) {
   d["code"]   = cloud::pairingCode();
   if (cloud::problem().length()) { d["why"] = cloud::problem() + ": " + cloud::problemHint(); d["tries"] = cloud::tries(); }
   d["screen"] = display::ready();
+  voice::toJson(d);
 }
 
 static bool validHost(const String& h) {
@@ -69,6 +71,9 @@ static void handle(Stream& io, const String& line) {
       applyWifi();
       return;
     }
+  } else if (cmd == "voice") {
+    String err = voice::set(in.as<JsonObjectConst>());
+    if (err.length()) out["error"] = err; else out["ok"] = true;
   } else if (cmd == "findscreen") {
     out["ok"] = display::find();
     climate::begin();
