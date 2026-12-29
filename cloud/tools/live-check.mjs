@@ -14,12 +14,12 @@ const ok = (m) => console.log('  ok  ' + m);
 const local = (p) => fs.readFileSync(new URL('../../app' + p, import.meta.url));
 const FILES = ['/', '/app.js', '/app.css', '/site/gamma-board.jpg', '/firmware/manifest.json', ...JSON.parse(local('/firmware/manifest.json')).parts.map((p) => '/firmware/' + p.file)];
 const current = async (p) => Buffer.from(await (await get(p)).arrayBuffer()).equals(local(p === '/' ? '/index.html' : p));
-let live, waiting = FILES;
+let live, waiting = FILES, good = 0;
 for (let i = 0; i < 40; i++) {
   live = await get('/config.json').then((r) => r.json()).catch(() => null);
   waiting = [];
   for (const p of FILES) if (!(await current(p).catch(() => false))) waiting.push(p);
-  if (!waiting.length && live?.publishableKey === cfg.publishableKey && live?.backendUrl === base) break;
+  if (!waiting.length && live?.publishableKey === cfg.publishableKey && live?.backendUrl === base) { if (++good === 3) break; } else good = 0;      // three times in a row: servers update one by one
   await new Promise((r) => setTimeout(r, 15000));
 }
 assert.deepEqual(waiting, [], 'the site still serves other versions of these files');

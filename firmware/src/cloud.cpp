@@ -38,6 +38,7 @@ struct Link : WebSocketsClient {
     connect();
     _lastConnectionFail = millis();
   }
+  void blockUsual() { blockDns = true; next = 0; address = IPAddress((uint32_t)0); }
   void giveUpAddress() { address = IPAddress((uint32_t)0); next++; }
 
  private:
@@ -73,7 +74,7 @@ struct Link : WebSocketsClient {
 };
 static Link ws;
 
-static bool     started = false, linkUp = false, isPaired = false, wantState = false, wantRestart = false;
+static bool     started = false, linkUp = false, isPaired = false, wantState = false, wantRestart = false, closing = false;
 static String   code, name = "Gamma";
 static uint32_t codeExpires = 0, nextCode = 0, lastPing = 0, lastState = 0, retry = 2000;
 static int64_t  clockOffset = 0;        // server time minus ours, in ms
@@ -204,7 +205,8 @@ static void onEvent(WStype_t type, uint8_t* payload, size_t len) {
     send(doc);
     lastPing = millis();
   } else if (type == WStype_DISCONNECTED) {
-    if (!linkUp && !wantRestart && net::connected()) { failed("Server refused", payload && len ? String((const char*)payload).substring(0, 21) : String("Link closed")); ws.giveUpAddress(); }
+    if (closing) return;                             // our own doing, see restart()
+    if (!linkUp && net::connected()) { failed("Server refused", payload && len ? String((const char*)payload).substring(0, 21) : String("Link closed")); ws.giveUpAddress(); }
     linkUp = false; code = "";
     retry = min<uint32_t>(retry * 2, 30000);         // only after the server was reached; an address without an answer waits 2 s
     ws.setReconnectInterval(retry + esp_random() % 1000);
@@ -226,7 +228,7 @@ void begin() {
 }
 
 void restart() {
-  ws.disconnect();
+  closing = true; ws.disconnect(); closing = false;
   started = linkUp = isPaired = false;
   code = "";
   if (net::connected()) begin();
@@ -259,7 +261,7 @@ String problemHint() { return hint; }
 uint32_t tries() { return attempts; }
 String address() { return ws.address.toString(); }
 #ifdef GAMMA_NO_RADIO
-void blockUsualAddress() { ws.blockDns = true; ws.address = IPAddress((uint32_t)0); wantRestart = true; }
+void blockUsualAddress() { ws.blockUsual(); wantRestart = true; }
 #endif
 void pushState() { wantState = true; }
 void event(const String& n, const String& text) {
