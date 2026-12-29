@@ -196,8 +196,8 @@ export async function talkCheck(ai, key, providers, backup = null) {
   const devices = [{ name: 'Arm', type: 'servo', angle: 90, gpio: 13 }];
   const svc = { getState: () => ({ devices, climate: null, voice: { word: 'Gamma' } }), pickChat: () => null, addExchange: (b, c, s, q, a) => { log.push({ heard: q, said: a }); return { chat: 1 }; }, trace() {} };
   const results = [];
-  let next; const reached = () => new Promise((r) => { next = r; });
-  const talk = createTalk({ key, backup, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ problem: x }), onEnd: (e) => next?.(e.why),
+  let next, ended = null; const reached = () => new Promise((r) => { next = r; });
+  const talk = createTalk({ key, backup, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ problem: x }), onEnd: (e) => { ended ??= e.why; next?.(e.why); },
     runTools: async (name, args) => { used.push({ name, args }); return name === 'add_device' && !args.name ? { error: 'Ask the user for a name.' } : { ok: true }; },
     toBoard: (o) => { if (o instanceof Uint8Array) t.audio += o.length; else if (o.t === 'cap' && o.who === 'gamma') t.captions += o.text; else if (o.t === 'face') t.moods.push(o.f); else if (o.t === 'talk' && o.s === 'said') next?.('said'); } });
   try {
@@ -209,7 +209,8 @@ export async function talkCheck(ai, key, providers, backup = null) {
       if (why !== 'said') break;
       talk.played(); if (talk.over) break;
     }
+    if (!talk.over) await Promise.race([reached(), new Promise((r) => setTimeout(r, 2000))]);
   } finally { talk.stop(); }
   const servo = used.some((u) => u.name === 'set_servo' && u.args.angle === 45), made = used.some((u) => u.name === 'add_device' && u.args.name);
-  return { ok: servo && !made && t.audio > 0 && log.some((x) => x.said), servo, invented_a_name: made, slept: used.some((u) => u.name === 'end_conversation' && u.args.sleep), ready_ms: talk.times.ready, refused: talk.times.refused, voice_rate: talk.times.rate, audio_kb: Math.round(t.audio / 1024), moods: t.moods, used, results, log };
+  return { ok: servo && !made && t.audio > 0 && log.some((x) => x.said), servo, invented_a_name: made, slept: ended === 'sleep', ready_ms: talk.times.ready, refused: talk.times.refused, voice_rate: talk.times.rate, audio_kb: Math.round(t.audio / 1024), moods: t.moods, used, results, log };
 }
