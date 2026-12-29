@@ -1,12 +1,12 @@
 #include "cloud.h"
 #include <WebSocketsClient.h>
+#include <NetworkClientSecure.h>
 #include <WiFi.h>
 #include "climate.h"
 #include "config.h"
 #include "device_store.h"
 #include "display.h"
 #include "net.h"
-#include <lwip/dns.h>
 #include "settings.h"
 
 extern DeviceStore devices;
@@ -14,33 +14,64 @@ extern const uint8_t caBundleStart[] asm("_binary_x509_crt_bundle_start");
 extern const uint8_t caBundleEnd[]   asm("_binary_x509_crt_bundle_end");
 
 namespace cloud {
-// The library only says that it is not connected. This also tells when a try failed and why.
-struct Link : WebSocketsClient {
-  uint32_t failedAt() { return _lastConnectionFail; }
-  int tlsError() { char text[8]; return _client.ssl ? _client.ssl->lastError(text, sizeof text) : 0; }
-};
-static Link     ws;
 static String   why, hint;
-static uint32_t attempts = 0, lastFail = 0;
-
+static uint32_t attempts = 0;
 static void failed(const String& reason, const String& detail) { why = reason; hint = detail; attempts++; }
 
-static void explainFailure() {
-  uint32_t at = ws.failedAt();
-  static uint32_t explained = 0;
-  if (!at || at == lastFail) return;
-  lastFail = at;
-  if (explained && millis() - explained < 1000) return;    // the library cleaning up after the same try
-  int tls = ws.tlsError();
-  // Ask for the address again: some networks cannot reach every address of the server, and the next answer may differ.
-  dns_clear_cache();
+// Some networks cannot reach the address DNS gives for the server (seen in Nigeria and Spain with 188.114.96.x and
+// 188.114.97.x). Every Cloudflare address serves every site, so the next try goes to another one. This stays safe: the
+// certificate must still be valid for our own host name, whatever address answers.
+static IPAddress lookup(const char* name) {
   IPAddress ip;
-  Network.hostByName(settings.host.c_str(), ip);
-  explained = millis();
-  if (ip == IPAddress((uint32_t)0)) return failed("No internet here", "Check the Wi-Fi");
-  if (tls < -1) return failed("Secure link failed", "Error -0x" + String(-tls, HEX));
-  failed("No answer from", ip.toString());
+  if (Network.hostByName(name, ip) != 1) return IPAddress((uint32_t)0);
+  return ip;
 }
+
+struct Link : WebSocketsClient {
+  IPAddress address;                // the one in use, kept while it works
+  bool blockDns = false;            // for the automatic test: act as if the usual address cannot be reached
+
+  void loop() {
+    if (_port == 0) return;
+    if (clientIsConnected(&_client)) return WebSocketsClient::loop();
+    if (millis() - _lastConnectionFail < _reconnectInterval) return;
+    connect();
+    _lastConnectionFail = millis();
+  }
+  void giveUpAddress() { address = IPAddress((uint32_t)0); next++; }
+
+ private:
+  uint8_t next = 0;
+
+  void connect() {
+    const IPAddress none((uint32_t)0);
+    if (address == none) {
+      IPAddress usual = lookup(_host.c_str());
+      if (usual == none) return failed("No internet here", "Check the Wi-Fi");
+      switch (next % 4) {
+        case 0:  address = blockDns ? IPAddress(192, 0, 2, 1) : usual; break;
+        case 1:  address = IPAddress(104, 21, 32, 1); break;
+        case 2:  address = lookup("www.cloudflare.com"); break;
+        default: address = IPAddress(104, 21, 80, 1); break;
+      }
+      if (address == none) address = usual;
+    }
+    _client.ssl = new NetworkClientSecure();
+    _client.tcp = _client.ssl;
+    _client.ssl->setCACertBundle(_CA_bundle, _CA_bundle_size);
+    _client.ssl->setConnectionTimeout(WEBSOCKETS_TCP_TIMEOUT);
+    _client.ssl->setHandshakeTimeout(15);
+    if (_client.ssl->connect(address, _port, _host.c_str(), nullptr, nullptr, nullptr)) return connectedCb();
+    char text[8];
+    int error = _client.ssl->lastError(text, sizeof text);
+    delete _client.ssl;
+    _client.ssl = nullptr; _client.tcp = nullptr;
+    if (error < -1) failed("Secure link failed", "Error -0x" + String(-error, HEX));
+    else failed("No answer from", address.toString());
+    giveUpAddress();
+  }
+};
+static Link ws;
 
 static bool     started = false, linkUp = false, isPaired = false, wantState = false, wantRestart = false;
 static String   code, name = "Gamma";
@@ -173,11 +204,9 @@ static void onEvent(WStype_t type, uint8_t* payload, size_t len) {
     send(doc);
     lastPing = millis();
   } else if (type == WStype_DISCONNECTED) {
-    // A try that never reached the server also ends here ("TCP connection cleanup"): explainFailure() has the reason.
-    bool reached = payload && len && !String((const char*)payload).startsWith("TCP connection");
-    if (!linkUp && !wantRestart && reached && net::connected()) { failed("Server refused", String((const char*)payload).substring(0, 21)); lastFail = ws.failedAt(); }
+    if (!linkUp && !wantRestart && net::connected()) { failed("Server refused", payload && len ? String((const char*)payload).substring(0, 21) : String("Link closed")); ws.giveUpAddress(); }
     linkUp = false; code = "";
-    retry = min<uint32_t>(retry * 2, reached ? 30000 : 10000);     // be back quickly after a network problem
+    retry = min<uint32_t>(retry * 2, 30000);         // only after the server was reached; an address without an answer waits 2 s
     ws.setReconnectInterval(retry + esp_random() % 1000);
   } else if (type == WStype_TEXT) {
     message((const char*)payload, len);
@@ -208,7 +237,6 @@ void loop() {
   if (wantRestart) { wantRestart = false; restart(); return; }
   if (!net::connected()) { if (linkUp) ws.disconnect(); return; }
   ws.loop();
-  if (!linkUp) explainFailure();
   if (!linkUp) return;
   uint32_t now = millis();
   if (now - lastPing > 25000) { lastPing = now; ws.sendTXT("ping"); }
@@ -229,6 +257,10 @@ String boardName() { return name; }
 String problem() { return linkUp ? String() : why; }
 String problemHint() { return hint; }
 uint32_t tries() { return attempts; }
+String address() { return ws.address.toString(); }
+#ifdef GAMMA_NO_RADIO
+void blockUsualAddress() { ws.blockDns = true; ws.address = IPAddress((uint32_t)0); wantRestart = true; }
+#endif
 void pushState() { wantState = true; }
 void event(const String& n, const String& text) {
   if (!linkUp) return;

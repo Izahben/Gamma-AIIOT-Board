@@ -25,10 +25,16 @@ io.on('data', (d) => {
     try { info = JSON.parse(line.slice(at + 1)); } catch { /* cut-off line */ }
   }
 });
-const started = Date.now();
+let blocked = '', sawFailure = false; const started = Date.now();
 while (Date.now() - started < Number(wait) * 1000) {
   io.write('{"cmd":"info"}\n'); await sleep(1000);
   const now = JSON.stringify(info); if (now !== last) { last = now; console.log(((Date.now() - started) / 1000).toFixed(0) + ' s', now?.replace(/"code":"[^"]+"/, '"code":"(received)"')); }
-  if (info?.online && info.code) { console.log('\nThe real firmware reaches the live server and gets a pairing code'); process.exit(0); }
+  if (info?.online && info.code && !blocked) {
+    console.log('  ok  the real firmware reaches the live server and gets a pairing code');
+    blocked = info.server; info = null; io.write('{"cmd":"block"}\n'); await sleep(3000); info = null;      // now its usual address stops answering
+  } else if (info?.online && info.code && blocked && info.server !== '192.0.2.1' && sawFailure) {
+    console.log(`  ok  with the usual address blocked it goes through ${info.server}`); process.exit(0);
+  }
+  if (blocked && info?.why) sawFailure = true;
 }
 console.error('\nThe firmware did not get online'); process.exit(1);

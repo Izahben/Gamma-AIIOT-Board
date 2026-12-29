@@ -13,6 +13,10 @@ namespace cloud {
   String problem();                     // why the last try failed, for the screen (21 letters a line), "" while fine
   String problemHint();
   uint32_t tries();
+  String address();                     // the server address in use
+#ifdef GAMMA_NO_RADIO
+  void blockUsualAddress();             // for the automatic test
+#endif
   void pushState();                     // send the state soon
   void event(const String& name, const String& text);
 }

@@ -28,6 +28,7 @@ static void info(JsonDocument& d) {
   d["ssid"]   = settings.ssid;
   d["wifi"]   = net::connected();
   d["online"] = cloud::online();
+  d["server"] = cloud::address();
   d["paired"] = cloud::paired();
   d["code"]   = cloud::pairingCode();
   if (cloud::problem().length()) { d["why"] = cloud::problem() + ": " + cloud::problemHint(); d["tries"] = cloud::tries(); }
@@ -73,6 +74,11 @@ static void handle(Stream& io, const String& line) {
     climate::begin();
     out["sda"] = settings.pin("oled_sda"); out["scl"] = settings.pin("oled_scl");
     cloud::pushState();
+#ifdef GAMMA_NO_RADIO
+  } else if (cmd == "block") {
+    cloud::blockUsualAddress();
+    out["ok"] = true;
+#endif
   } else {
     out["error"] = "Unknown command";
   }
