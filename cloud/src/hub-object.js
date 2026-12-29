@@ -59,9 +59,13 @@ export class GammaHub extends DurableObject {
       unlink: db.prepare('UPDATE boards SET owner_id = NULL, paired_at = NULL WHERE id = ? AND owner_id = ?'),
       rename: db.prepare('UPDATE boards SET name = ? WHERE id = ? AND owner_id = ?'),
       seen: db.prepare('UPDATE boards SET last_seen = ?, fw = COALESCE(?, fw) WHERE id = ?'),
-      wipe: ['messages', 'board_state', 'traces'].map((t) => db.prepare(`DELETE FROM ${t} WHERE board_id = ?`)),
-      tail: db.prepare('SELECT id, role, source, content, ts FROM messages WHERE board_id = ? ORDER BY id DESC LIMIT ?'),
-      after: db.prepare('SELECT id, role, source, content, ts FROM messages WHERE board_id = ? AND id > ? ORDER BY id LIMIT ?'),
+      wipe: ['messages', 'chats', 'board_state', 'traces'].map((t) => db.prepare(`DELETE FROM ${t} WHERE board_id = ?`)),
+      // chat 0 means every chat of the board
+      tail: db.prepare('SELECT id, chat_id AS chat, role, source, content, ts FROM messages WHERE board_id = ?1 AND (?2 = 0 OR chat_id = ?2) ORDER BY id DESC LIMIT ?3'),
+      after: db.prepare('SELECT id, chat_id AS chat, role, source, content, ts FROM messages WHERE board_id = ?1 AND (?2 = 0 OR chat_id = ?2) AND id > ?4 ORDER BY id LIMIT ?3'),
+      chats: db.prepare('SELECT id, title, updated_at AS updatedAt FROM chats WHERE board_id = ? ORDER BY updated_at DESC, id DESC LIMIT ?'),
+      chat: db.prepare('SELECT id FROM chats WHERE id = ? AND board_id = ?'),
+      delChat: ['DELETE FROM messages WHERE chat_id = ? AND board_id = ?', 'DELETE FROM chats WHERE id = ? AND board_id = ?'].map((x) => db.prepare(x)),
       traces: db.prepare('SELECT id, ts, kind, name, detail, ms FROM traces WHERE board_id = ? ORDER BY id DESC LIMIT ?'),
     };
   }
@@ -187,17 +191,30 @@ export class GammaHub extends DurableObject {
       case 'POST boards/:id/pins': return this.setPins(b, await readBody(req, ['pins'], ['hw']));
       case 'GET boards/:id/messages': {
         const after = Number(url.searchParams.get('after') ?? 0);
-        if (!isInt(after, 0, Number.MAX_SAFE_INTEGER)) throw bad();
-        return after > 0 ? this.q.after.all(b.id, after, limit(100, 50)) : this.q.tail.all(b.id, limit(100, 50)).reverse();
+        const chat = Number(url.searchParams.get('chat') ?? 0);
+        if (!isInt(after, 0, Number.MAX_SAFE_INTEGER) || !isInt(chat, 0, Number.MAX_SAFE_INTEGER)) throw bad();
+        if (chat && !this.q.chat.get(chat, b.id)) throw new Fail(404, 'That chat no longer exists.');
+        return after > 0 ? this.q.after.all(b.id, chat, limit(100, 50), after) : this.q.tail.all(b.id, chat, limit(100, 50)).reverse();
+      }
+      case 'GET boards/:id/chats': return this.q.chats.all(b.id, limit(200, 100));
+      case 'POST boards/:id/chats/delete': {
+        const { chat } = await readBody(req, ['chat']);
+        if (!isInt(chat, 1, Number.MAX_SAFE_INTEGER)) throw bad();
+        if (!this.q.chat.get(chat, b.id)) throw new Fail(404, 'That chat no longer exists.');
+        this.db.tx(() => { for (const s of this.q.delChat) s.run(chat, b.id); });
+        this.hub.pushToUser(user.id, { t: 'chat_deleted', id: b.id, chat });
+        return { ok: true };
       }
       case 'GET boards/:id/traces': return this.q.traces.all(b.id, limit(200, 50));
       case 'POST boards/:id/chat': {
-        const { message } = await readBody(req, ['message']);
+        const { message, chat } = await readBody(req, ['message'], ['chat']);     // chat: an id, 'new', or left out for the one in use
         const text = typeof message === 'string' ? message.trim() : '';
         if (!text || text.length > 1000) throw bad('Type a message of up to 1000 characters.');
+        if (chat !== undefined && chat !== 'new' && !isInt(chat, 1, Number.MAX_SAFE_INTEGER)) throw bad();
+        if (isInt(chat, 1, Number.MAX_SAFE_INTEGER) && !this.q.chat.get(chat, b.id)) throw new Fail(404, 'That chat no longer exists. Start a new one.');
         this.checkAiLimits(user.id);
-        const out = await this.agent.run({ board: b, text, source: 'app' });
-        return { reply: out.reply, message: out.message, toolsUsed: out.toolsUsed, state: this.stateOf(b) };
+        const out = await this.agent.run({ board: b, text, source: 'app', chat });
+        return { chat: out.message.chat, reply: out.reply, message: out.message, toolsUsed: out.toolsUsed, state: this.stateOf(b) };
       }
       default: throw new Fail(404, 'Not found.');
     }

@@ -132,7 +132,8 @@ const app = {
   boards: [],
   boardId: store.get('gamma.board'),
   state: null,          // state of the selected board
-  messages: [],
+  messages: [],                   // of the open chat
+  chatId: null,                   // null: a new chat, saved with its first message
   live: false,          // websocket connected
   loadedBoards: false,
 };
@@ -141,7 +142,7 @@ const boardPath = (suffix = '') => `/v1/boards/${app.boardId}${suffix}`;
 
 function selectBoard(id) {
   if (app.boardId === id) return;
-  app.boardId = id; app.state = null; app.messages = [];
+  app.boardId = id; app.state = null; app.messages = []; app.chatId = null;
   if (id) store.set('gamma.board', id); else store.del('gamma.board');
 }
 
@@ -198,8 +199,9 @@ function onLive(m) {
     const b = selected(); if (b) b.online = Boolean(m.state.online);
     paintBoardChip(); view.update?.();
   } else if (m.t === 'message' && m.id === app.boardId) {
-    if (!app.messages.some((x) => x.id === m.message.id)) app.messages.push(m.message);
     view.onMessage?.(m.message);
+  } else if (m.t === 'chat_deleted' && m.id === app.boardId) {
+    view.onChatDeleted?.(m.chat);
   } else if (m.t === 'event' && m.id === app.boardId) {
     toast(m.text || m.name);
   } else if (m.t === 'unlinked') {
@@ -227,6 +229,7 @@ function render() {
   document.querySelectorAll('.sidebar a').forEach((a) => {
     if (a.dataset.route === route) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
+  view.leave?.();
   view = {};
   const root = h('div', { class: 'page' });
   root.append = (...kids) => Element.prototype.append.apply(root, kids.filter((k) => k != null && k !== false));
@@ -300,14 +303,41 @@ ROUTES.home = (root) => {
   view.update = () => { if (route === 'home') render(); };
 };
 
+// Record until the person stops or falls silent, and give back the words. Used by Ask Gamma and the Voice page.
+// ui: { level(0-1), on(), working(), done() }. Returns { stop() } while recording; text goes to onText.
+async function dictate(ui, onText, onProblem) {
+  let session;
+  try {
+    session = await GammaRecorder.start({ onLevel: ui.level });
+  } catch (e) { onProblem(e.message); ui.done(); return null; }
+  ui.on();
+  (async () => {
+    try {
+      const audio = await session.done; ui.working();
+      if (session.dropped) return;                  // the person left the page
+      const text = audio ? (await call('POST', boardPath('/transcribe'), audio)).text : '';
+      if (text) onText(text); else onProblem('I did not catch that. Say it again.');
+    } catch (e) { onProblem(e.message); } finally { ui.done(); }
+  })();
+  return { stop: () => session.stop(), drop: () => { session.dropped = true; session.stop(); } };
+}
+
 ROUTES.ask = (root) => {
   const b = selected();
   if (!b) return root.append(h('h1', {}, 'Ask Gamma'), noBoard('chat with Gamma'));
+  root.classList.add('wide');
+  const lastChat = `gamma.chat.${b.id}`;
+  let chats = [], loading = 0;
   const thread = h('div', { class: 'thread', role: 'log', 'aria-live': 'polite', 'aria-label': 'Conversation' });
-  const input = h('input', { id: 'ask-input', placeholder: 'Ask Gamma anything…', maxlength: '1000', autocomplete: 'off', 'aria-label': 'Message' });
+  const input = h('textarea', { id: 'ask-input', rows: '1', placeholder: 'Ask Gamma anything…', maxlength: '1000', autocomplete: 'off', enterkeyhint: 'send', 'aria-label': 'Message' });
+  const mic = h('button', { class: 'mic-btn', type: 'button', id: 'ask-mic', 'aria-label': 'Speak your message', title: 'Speak your message' });
   const send = h('button', { class: 'btn btn-accent', type: 'submit' }, 'Send');
-  const sources = { app: 'You · phone', board: 'You · Gamma board' };
+  const status = h('p', { class: 'status hidden', role: 'status' });
+  const say = (t, cls = '') => { status.className = 'status ' + cls + (t ? '' : ' hidden'); status.textContent = t; };
+  const grow = () => { input.style.height = 'auto'; input.style.height = Math.min(140, input.scrollHeight + 2) + 'px'; };
+  const sources = { app: 'You · app', board: 'You · Gamma board' };
 
+  // ---- the conversation
   const bubble = (m) => h('div', { class: 'msg ' + m.role, 'data-id': m.id },
     m.role === 'user' ? h('small', {}, `${sources[m.source] ?? 'You'} · ${new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`) : null,
     m.content);
@@ -317,40 +347,101 @@ ROUTES.ask = (root) => {
     if (!app.messages.length) thread.append(h('div', { class: 'empty' }, h('p', {}, 'Say hello, or try one of these:'),
       h('div', { class: 'suggest' }, ...['List my devices', 'Turn on my lights', 'What is the temperature in here?', 'What is the battery level?', 'What is the weather in Washington DC?']
         .map((t) => h('button', { type: 'button', onclick: () => { input.value = t; form.requestSubmit(); } }, t)))));
+    title.textContent = chats.find((c) => c.id === app.chatId)?.title ?? 'New chat';
     scroll();
+  };
+  const open = async (id, refresh = false) => {        // refresh: the chat is on screen already, do not blank it
+    const turn = ++loading;
+    app.chatId = id; closeList(); say(''); paintList();
+    if (!refresh) { app.messages = []; paint(); if (id) thread.replaceChildren(h('p', { class: 'hint' }, 'Loading…')); }
+    if (id) store.set(lastChat, String(id)); else store.del(lastChat);
+    if (!id) return;
+    try {
+      const list = await call('GET', boardPath(`/messages?chat=${id}&limit=100`));
+      if (turn === loading) { app.messages = list; paint(); }
+    } catch (e) { if (turn === loading) say(e.message, 'bad'); }
   };
 
   const form = h('form', { class: 'composer', onsubmit: async (e) => {
     e.preventDefault();
     const text = input.value.trim();
     if (!text || send.disabled) return;
-    input.value = ''; send.disabled = true;
+    if (recording) return recording.stop();        // first let the spoken words arrive
+    input.value = ''; grow(); send.disabled = true; say('');
     thread.querySelector('.empty')?.remove();
-    const mine = h('div', { class: 'msg user' }, h('small', {}, 'You · phone'), text);
+    const turn = loading, chat = app.chatId;
+    const mine = h('div', { class: 'msg user' }, h('small', {}, 'You · app'), text);
     const wait = h('div', { class: 'msg assistant pending' }, 'Thinking…');
     thread.append(mine, wait); scroll();
     try {
-      const out = await call('POST', boardPath('/chat'), { message: text });
+      const out = await call('POST', boardPath('/chat'), { message: text, chat: chat ?? 'new' });
       if (out.state) app.state = out.state;
-      await syncMessages();                       // picks up both messages (and anything the board said meanwhile)
-      paint();
+      await loadChats();
+      if (turn === loading) await open(out.chat, true);     // unless another chat was opened meanwhile
     } catch (err) {
       wait.className = 'msg assistant error'; wait.textContent = err.message;
-    } finally { send.disabled = false; if (route === 'ask') input.focus(); }
-  } }, input, send);
+      if (turn === loading && !input.value) { input.value = text; grow(); }
+    } finally { send.disabled = false; if (route === 'ask' && !matchMedia('(pointer: coarse)').matches) input.focus(); }
+  } }, input, mic, send);
+  input.addEventListener('input', grow);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
 
-  const note = h('p', { class: 'hint', style: 'margin-bottom:8px' }, 'Messages you speak to the board also appear here.');
-  root.append(h('div', { class: 'chat' }, h('div', { class: 'row' }, h('h1', { class: 'grow' }, 'Ask Gamma')), offlineBanner(), note, thread, form));
+  // ---- voice typing: the words land in the message box, to check and send
+  let recording = null, starting = false;
+  mic.addEventListener('click', async () => {
+    if (recording) return recording.stop();
+    if (starting) return;
+    starting = true; say('');
+    recording = await dictate({
+      level: (v) => mic.style.setProperty('--level', v.toFixed(2)),
+      on: () => { mic.classList.add('on'); mic.setAttribute('aria-label', 'Stop'); say('Listening… tap the microphone to stop.'); },
+      working: () => { mic.classList.remove('on'); mic.disabled = true; say('Writing what you said…'); },
+      done: () => { recording = null; mic.classList.remove('on'); mic.disabled = false; mic.style.setProperty('--level', 0); mic.setAttribute('aria-label', 'Speak your message'); },
+    }, (text) => { input.value = `${input.value.trim()} ${text}`.trim().slice(0, 1000); grow(); say(''); input.focus(); }, (t) => say(t, 'bad'));
+    starting = false;
+    if (recording && !root.isConnected) recording.drop();
+  });
+  view.leave = () => recording?.drop();
 
-  async function syncMessages() {
-    const last = app.messages.at(-1)?.id ?? 0;
-    const fresh = await call('GET', boardPath(`/messages?after=${last}&limit=100`));
-    for (const m of fresh) if (!app.messages.some((x) => x.id === m.id)) app.messages.push(m);
+  // ---- the list of chats: a column on a computer, a panel on a phone
+  const items = h('div', { class: 'chat-items' });
+  const list = h('aside', { class: 'chat-list', id: 'chat-list', 'aria-label': 'Your chats' },
+    h('div', { class: 'row' }, h('h2', { class: 'grow' }, 'Your chats'), h('button', { class: 'btn btn-sm chat-close', type: 'button', onclick: () => closeList() }, 'Close')), items);
+  const historyBtn = h('button', { class: 'btn btn-sm chat-history', type: 'button', 'aria-controls': 'chat-list', 'aria-expanded': 'false', onclick: () => { const shown = list.classList.toggle('open'); historyBtn.setAttribute('aria-expanded', String(shown)); } }, 'History');
+  function closeList() { list.classList.remove('open'); historyBtn.setAttribute('aria-expanded', 'false'); }
+  const when = (ts) => { const d = new Date(ts); return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short' }); };
+  function paintList() {
+    items.replaceChildren(...chats.map((c) => {
+      const del = h('button', { class: 'chat-del', type: 'button', 'aria-label': `Delete ${c.title}`, title: 'Delete' }, '×');
+      let armed = false;
+      del.addEventListener('click', async () => {
+        if (!armed) { armed = true; del.textContent = 'Delete?'; setTimeout(() => { armed = false; del.textContent = '×'; }, 4000); return; }
+        del.disabled = true;
+        try { await call('POST', boardPath('/chats/delete'), { chat: c.id }); forget(c.id); } catch (e) { del.disabled = false; toast(e.message); }
+      });
+      return h('div', { class: 'chat-item' + (c.id === app.chatId ? ' current' : '') },
+        h('button', { class: 'chat-open', type: 'button', 'aria-current': c.id === app.chatId ? 'true' : null, onclick: () => open(c.id) }, h('span', {}, c.title), h('small', {}, when(c.updatedAt))), del);
+    }));
+    if (!chats.length) items.append(h('p', { class: 'hint' }, 'Your chats will appear here.'));
   }
-  view.onMessage = () => { if (!send.disabled) paint(); };
-  // first load: last 50 messages
-  call('GET', boardPath('/messages?limit=50')).then((list) => { app.messages = list; paint(); }).catch(() => paint());
-  paint();
+  const forget = (id) => { chats = chats.filter((c) => c.id !== id); if (app.chatId === id) open(null); else paintList(); };
+  async function loadChats() { chats = await call('GET', boardPath('/chats')); paintList(); }
+
+  const title = h('h1', { class: 'grow chat-title' }, 'New chat');
+  root.append(h('div', { class: 'ask' }, list, h('div', { class: 'chat' },
+    h('div', { class: 'row' }, title, historyBtn, h('button', { class: 'btn btn-sm', type: 'button', id: 'new-chat', onclick: () => { open(null); input.focus(); } }, '+ New chat')), offlineBanner(), thread, status, form)));
+
+  view.onMessage = (m) => {
+    if (m.role === 'assistant') loadChats().then(() => { title.textContent = chats.find((c) => c.id === app.chatId)?.title ?? 'New chat'; }, () => {});
+    if (m.chat !== app.chatId || app.messages.some((x) => x.id === m.id)) return;
+    app.messages.push(m);
+    if (!send.disabled) paint();
+  };
+  view.onChatDeleted = forget;
+  app.messages = []; app.chatId = null; paint();
+  // Open the chat that was open last time, or the newest one.
+  const turn = loading;
+  loadChats().then(() => { if (turn === loading && !send.disabled && !input.value) open((chats.find((c) => String(c.id) === store.get(lastChat)) ?? chats[0])?.id ?? null); }).catch((e) => say(e.message, 'bad'));
 };
 
 // Press, talk, check the words, send. Nothing is sent to the AI before you tap Send.
@@ -374,19 +465,15 @@ ROUTES.voice = (root) => {
     if (session) return session.stop();
     if (busy) return;
     busy = true; paint(); say('');
-    try {
-      session = await GammaRecorder.start({ onLevel: (v) => talk.style.setProperty('--level', v.toFixed(2)) });
-      talk.classList.add('on'); label.textContent = 'Listening… tap to stop'; talk.setAttribute('aria-label', 'Stop');
-      const audio = await session.done;
-      session = null; talk.classList.remove('on'); label.textContent = 'One moment…';
-      if (!audio) return say('I did not catch that. Say it again.', 'bad');
-      const { text } = await call('POST', boardPath('/transcribe'), audio);
-      if (!text) return say('I did not catch that. Say it again.', 'bad');
-      words.value = (words.value.trim() ? words.value.trim() + ' ' : '') + text;
-      say('Check the words, then send.', 'good');
-    } catch (e) { say(e.message, 'bad'); }
-    finally { session = null; busy = false; talk.classList.remove('on'); talk.style.setProperty('--level', 0); label.textContent = 'Tap to talk'; talk.setAttribute('aria-label', 'Start talking'); paint(); }
+    session = await dictate({
+      level: (v) => talk.style.setProperty('--level', v.toFixed(2)),
+      on: () => { talk.classList.add('on'); label.textContent = 'Listening… tap to stop'; talk.setAttribute('aria-label', 'Stop'); },
+      working: () => { talk.classList.remove('on'); label.textContent = 'One moment…'; },
+      done: () => { session = null; busy = false; talk.classList.remove('on'); talk.style.setProperty('--level', 0); label.textContent = 'Tap to talk'; talk.setAttribute('aria-label', 'Start talking'); paint(); },
+    }, (text) => { words.value = (words.value.trim() ? words.value.trim() + ' ' : '') + text; say('Check the words, then send.', 'good'); }, (t) => say(t, 'bad'));
+    if (session && !root.isConnected) session.drop();
   });
+  view.leave = () => session?.drop();
 
   send.addEventListener('click', async () => {
     const text = words.value.trim(); if (!text || busy) return;

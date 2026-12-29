@@ -32,7 +32,7 @@ export function createAgent({ db, hub, svc, providers, fetchImpl = fetch, now = 
   const cooldown = new Map();   // provider name -> time it may be tried again
   const queues = new Map();     // board id -> promise tail, so one board never runs two chats at once
 
-  const history = db.prepare('SELECT role, content FROM messages WHERE board_id = ? ORDER BY id DESC LIMIT ?');
+  const history = db.prepare('SELECT role, content FROM messages WHERE chat_id = ? ORDER BY id DESC LIMIT ?');
 
   async function callModel(messages) {
     if (!providers.length) throw new AgentUnavailable('AI is not set up on this server.');
@@ -54,10 +54,11 @@ export function createAgent({ db, hub, svc, providers, fetchImpl = fetch, now = 
     throw new AgentUnavailable('The AI did not answer. Try again in a moment.');
   }
 
-  async function execute({ board, text, source }) {
+  async function execute({ board, text, source, chat }) {
     const state = svc.getState(board.id);
     const devices = state?.devices ?? [];
-    const past = history.all(board.id, HISTORY).reverse();
+    const chatId = svc.pickChat(board.id, chat);
+    const past = chatId ? history.all(chatId, HISTORY).reverse() : [];
     const messages = [
       { role: 'system', content: systemPrompt({ online: hub.isOnline(board.id), devices, climate: state?.climate }) },
       ...past,
@@ -87,8 +88,7 @@ export function createAgent({ db, hub, svc, providers, fetchImpl = fetch, now = 
     if (!reply) reply = toolsUsed.length ? 'Done.' : 'Sorry, I did not get an answer. Please try again.';
 
     // Save both sides only once there is an answer, so a failed request leaves no dangling message.
-    svc.addMessage(board.id, 'user', source, text);
-    const saved = svc.addMessage(board.id, 'assistant', source, reply);
+    const saved = svc.addExchange(board.id, chatId, source, text, reply);
     return { reply, message: saved, toolsUsed };
   }
 

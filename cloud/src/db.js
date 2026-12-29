@@ -21,7 +21,11 @@ export function openDb(storage) {
     -- Last state each board reported, shown while it is off.
     CREATE TABLE IF NOT EXISTS board_state (
       board_id TEXT PRIMARY KEY REFERENCES boards(id) ON DELETE CASCADE, json TEXT NOT NULL, updated_at INTEGER NOT NULL);
-    -- One conversation per board, shared by the phone and the board itself.
+    -- Conversations. The phone and the board itself share them.
+    CREATE TABLE IF NOT EXISTS chats (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+      title TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS chats_board ON chats (board_id, updated_at);
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT, board_id TEXT NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
       role TEXT NOT NULL CHECK (role IN ('user','assistant')), source TEXT NOT NULL CHECK (source IN ('app','board')),
@@ -35,6 +39,15 @@ export function openDb(storage) {
     -- Rate limits survive the object going to sleep.
     CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset INTEGER NOT NULL);
   `);
+  // Up to version 1.3 a board had one endless conversation. Keep it as the first chat.
+  if (!sql.exec('PRAGMA table_info(messages)').toArray().some((c) => c.name === 'chat_id')) {
+    storage.transactionSync(() => {
+      sql.exec('ALTER TABLE messages ADD COLUMN chat_id INTEGER');
+      sql.exec("INSERT INTO chats (board_id, title, created_at, updated_at) SELECT board_id, 'Earlier chat', MIN(ts), MAX(ts) FROM messages GROUP BY board_id").toArray();
+      sql.exec('UPDATE messages SET chat_id = (SELECT id FROM chats WHERE chats.board_id = messages.board_id)').toArray();
+    });
+  }
+  sql.exec('CREATE INDEX IF NOT EXISTS messages_chat ON messages (chat_id, id)');
   return db;
 }
 

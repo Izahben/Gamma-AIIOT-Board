@@ -294,3 +294,24 @@ test('wake word: any word is turned into sounds and sent to the board', async (t
   for (const w of ['', 'x', '<b>hi</b>', 'a'.repeat(30), 5]) assert.equal((await post(w)).status, 400);
   assert.equal(board.voice.word, 'Simisola'); board.close();
 });
+
+test('chats: separate conversations, history, deleting, and other people stay out', async (t) => {
+  const seen = []; const s = await startServer({ ai: { one: (b) => { seen.push(b.messages.filter((m) => m.role !== 'system').map((m) => m.content)); return text('ok ' + b.messages.at(-1).content); } } }); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A); const at = `/v1/boards/${id}`;
+  const say = (message, c, tok = TOKEN_A) => s.call('POST', `${at}/chat`, tok, { message, ...(c === undefined ? {} : { chat: c }) });
+  const one = (await say('First question', 'new')).json.chat; const two = (await say('Second ' + 'x'.repeat(80), 'new')).json.chat; assert.notEqual(one, two);
+  await say('More about the first', one); assert.deepEqual(seen.at(-1), ['First question', 'ok First question', 'More about the first'], 'the AI sees only this chat');
+  let list = (await s.call('GET', `${at}/chats`, TOKEN_A)).json; assert.deepEqual(list.map((c) => c.id), [one, two]); assert.equal(list[0].title, 'First question'); assert.equal(list[1].title.length, 48);
+  assert.deepEqual((await s.call('GET', `${at}/messages?chat=${two}`, TOKEN_A)).json.map((m) => m.role), ['user', 'assistant']);
+  assert.equal((await s.call('GET', `${at}/messages`, TOKEN_A)).json.length, 6, 'older apps still see everything');
+  assert.equal((await say('hello from the app without a chat')).json.chat, one, 'goes on in the chat in use');
+  await board.say('spoken'); assert.equal((await s.call('GET', `${at}/messages?chat=${one}`, TOKEN_A)).json.at(-1).source, 'board');
+  for (const [m, p, b] of [['GET', '/chats'], ['GET', `/messages?chat=${one}`], ['POST', '/chats/delete', { chat: one }], ['POST', '/chat', { message: 'x', chat: one }]]) assert.equal((await s.call(m, at + p, TOKEN_B, b)).status, 404);
+  const other = await s.pairedBoard(TOKEN_B); // the owner of another board cannot reach a chat through their own board
+  assert.equal((await s.call('GET', `/v1/boards/${other.id}/messages?chat=${one}`, TOKEN_B)).status, 404);
+  assert.equal((await s.call('POST', `/v1/boards/${other.id}/chats/delete`, TOKEN_B, { chat: one })).status, 404);
+  assert.equal((await s.call('POST', `/v1/boards/${other.id}/chat`, TOKEN_B, { message: 'x', chat: one })).status, 404);
+  for (const c of [0, -1, 'x', 1.5, null]) assert.equal((await say('x', c)).status, 400);
+  assert.equal((await s.call('POST', `${at}/chats/delete`, TOKEN_A, { chat: one })).status, 200); assert.equal((await say('x', one)).status, 404);
+  list = (await s.call('GET', `${at}/chats`, TOKEN_A)).json; assert.deepEqual(list.map((c) => c.id), [two]); board.close(); other.board.close();
+});

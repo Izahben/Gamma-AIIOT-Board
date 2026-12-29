@@ -67,8 +67,13 @@ export function createBoardService({ db, hub, now = () => Date.now() }) {
     putState: db.prepare(`INSERT INTO board_state (board_id, json, updated_at) VALUES (?, ?, ?)
                           ON CONFLICT(board_id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at`),
     owner: db.prepare('SELECT owner_id FROM boards WHERE id = ?'),
-    addMsg: db.prepare('INSERT INTO messages (board_id, role, source, content, ts) VALUES (?, ?, ?, ?, ?) RETURNING id'),
-    trimMsgs: db.prepare('DELETE FROM messages WHERE board_id = ? AND id <= (SELECT id FROM messages WHERE board_id = ? ORDER BY id DESC LIMIT 1 OFFSET 500)'),
+    addMsg: db.prepare('INSERT INTO messages (board_id, chat_id, role, source, content, ts) VALUES (?, ?, ?, ?, ?, ?) RETURNING id'),
+    trimMsgs: db.prepare('DELETE FROM messages WHERE board_id = ? AND id <= (SELECT id FROM messages WHERE board_id = ? ORDER BY id DESC LIMIT 1 OFFSET 3000)'),
+    dropEmpty: db.prepare('DELETE FROM chats WHERE board_id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat_id = chats.id)'),
+    chat: db.prepare('SELECT id FROM chats WHERE id = ? AND board_id = ?'),
+    recent: db.prepare('SELECT id FROM chats WHERE board_id = ? AND updated_at > ? ORDER BY updated_at DESC, id DESC LIMIT 1'),
+    newChat: db.prepare('INSERT INTO chats (board_id, title, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING id'),
+    touch: db.prepare('UPDATE chats SET updated_at = ? WHERE id = ?'),
     trimTraces: db.prepare('DELETE FROM traces WHERE board_id = ? AND id <= (SELECT id FROM traces WHERE board_id = ? ORDER BY id DESC LIMIT 1 OFFSET 200)'),
     addTrace: db.prepare('INSERT INTO traces (ts, board_id, kind, name, detail, ms) VALUES (?, ?, ?, ?, ?, ?)'),
   };
@@ -108,13 +113,25 @@ export function createBoardService({ db, hub, now = () => Date.now() }) {
     return data;
   }
 
-  function addMessage(id, role, source, content) {
+  // Which conversation a message belongs to: a chat id, 'new', or nothing said (the board itself): the one in use now,
+  // or a new one after half an hour of silence. null means that it still has to be made.
+  function pickChat(id, wanted) {
+    if (wanted === 'new') return null;
+    return (wanted ? q.chat.get(wanted, id) : q.recent.get(id, now() - 30 * 60_000))?.id ?? null;
+  }
+
+  // Save a question with its answer. A new chat is named after its first question.
+  function addExchange(id, chatId, source, question, answer) {
     const ts = now();
-    const row = q.addMsg.get(id, role, source, content, ts);
-    q.trimMsgs.run(id, id);
-    const message = { id: Number(row.id), role, source, content, ts };
-    hub.pushToUser(ownerOf(id), { t: 'message', id, message });
-    return message;
+    const chat = (chatId && q.chat.get(chatId, id)?.id) || q.newChat.get(id, question.length > 48 ? question.slice(0, 47).trimEnd() + '…' : question, ts, ts).id;
+    const [, reply] = [['user', question], ['assistant', answer]].map(([role, content]) => {
+      const message = { id: Number(q.addMsg.get(id, chat, role, source, content, ts).id), chat, role, source, content, ts };
+      hub.pushToUser(ownerOf(id), { t: 'message', id, message });
+      return message;
+    });
+    q.touch.run(ts, chat);
+    if (q.trimMsgs.run(id, id).changes) q.dropEmpty.run(id);
+    return reply;
   }
 
   function trace(id, kind, name, detail, ms = null) {
@@ -122,5 +139,5 @@ export function createBoardService({ db, hub, now = () => Date.now() }) {
     q.trimTraces.run(id, id);
   }
 
-  return { getState, saveState, patchServo, command, addMessage, trace, ownerOf };
+  return { getState, saveState, patchServo, command, pickChat, addExchange, trace, ownerOf };
 }
