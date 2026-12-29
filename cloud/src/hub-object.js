@@ -6,6 +6,7 @@ import { Hub, BoardOffline, BoardTimeout, BoardError } from './hub.js';
 import { createBoardService, PIN_KEYS } from './boards.js';
 import { createAgent, AgentUnavailable } from './agent.js';
 import { supabaseVerifier, AuthUnavailable } from './auth.js';
+import { openrouterCheck } from './openrouter.js';
 import { buildProviders } from './providers.js';
 import { aiCheck } from './ai-check.js';
 import { cleanWord, soundsFor } from './wakeword.js';
@@ -99,9 +100,9 @@ export class GammaHub extends DurableObject {
     if (req.method === 'GET' && url.pathname === '/v1/ai-check') {        // public, so few runs for everyone together
       if (!this.allow('aicheck', 10, HOUR)) throw new Fail(429, 'The AI check ran recently. Try again later.');
       const { AI, QWEN_API_KEY } = this.env, failed = (e) => ({ ok: false, error: String(e.message).slice(0, 300) });
-      const [models, speech, voice, backup] = await Promise.all([aiCheck(this.providers), AI ? speechCheck(AI) : null,
-        AI && QWEN_API_KEY ? talkCheck(AI, QWEN_API_KEY, this.providers).catch(failed) : qwenCheck(QWEN_API_KEY), AI ? talkCheck(AI, null, this.providers, this.backupVoice(['Arm'])).catch(failed) : null]);
-      return { models, speech, voice, backup };
+      const [models, speech, voice, backup, openrouter] = await Promise.all([aiCheck(this.providers), AI ? speechCheck(AI) : null,
+        AI && QWEN_API_KEY ? talkCheck(AI, QWEN_API_KEY, this.providers).catch(failed) : qwenCheck(QWEN_API_KEY), AI ? talkCheck(AI, null, this.providers, this.backupVoice(['Arm'])).catch(failed) : null, openrouterCheck(this.env.OPENROUTER_API_KEY)]);
+      return { models, speech, voice, backup, openrouter };
     }
     const token = /^Bearer (.+)$/.exec(req.headers.get('Authorization') ?? '')?.[1];
     const user = token ? await this.verify(token) : null;
