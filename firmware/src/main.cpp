@@ -8,6 +8,7 @@
 #include "config.h"
 #include "device_store.h"
 #include "display.h"
+#include "net.h"
 #include "settings.h"
 #include "usb_link.h"
 #include "web_assets.h"   // generated from web/ by scripts/embed_web.py
@@ -190,6 +191,7 @@ void applyWifi() {
 
 static void wifiLoop() {
 #ifdef GAMMA_NO_RADIO
+  if (!onlineSince && net::connected()) { onlineSince = millis(); cloud::restart(); }
   return;
 #endif
   if (wifiChanged) { wifiChanged = false; delay(300); applyWifi(); }
@@ -215,7 +217,8 @@ static void screenLoop() {
   last = millis();
   if (cloud::pairingCode().length()) return display::code(cloud::pairingCode());
   if (cloud::paired()) return display::show(cloud::boardName(), "Online", climate::line(), GAMMA_FW_VERSION);
-  if (WiFi.status() == WL_CONNECTED) return display::show("Gamma", "Connecting to", "the Gamma server...");
+  if (net::connected() && cloud::problem().length()) return display::show("Cannot reach Gamma", cloud::problem(), cloud::problemHint(), "Try " + String(cloud::tries()) + ", still trying");
+  if (net::connected()) return display::show("Gamma", "Connecting to", "the Gamma server...");
   if (apOn) return display::show(apName(), "Password: " + settings.apPass, "Join, then open", "192.168.4.1/setup");
   display::show("Gamma", "Joining Wi-Fi", settings.ssid);
 }
@@ -259,6 +262,7 @@ void setup() {
   inputEvents = xQueueCreate(16, sizeof(InputEvent));
   xTaskCreate(inputTask, "inputs", 4096, nullptr, 2, nullptr);
   WiFi.persistent(false);
+  net::begin();
   applyWifi();
   setupRoutes();
 #ifndef GAMMA_NO_RADIO

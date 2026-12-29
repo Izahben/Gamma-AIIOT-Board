@@ -6,6 +6,7 @@
 #include "cloud.h"
 #include "config.h"
 #include "display.h"
+#include "net.h"
 #include "settings.h"
 
 void applyWifi();   // main.cpp
@@ -25,10 +26,11 @@ static void info(JsonDocument& d) {
   d["fw"]     = GAMMA_FW_VERSION;
   d["host"]   = settings.host;
   d["ssid"]   = settings.ssid;
-  d["wifi"]   = WiFi.status() == WL_CONNECTED;
+  d["wifi"]   = net::connected();
   d["online"] = cloud::online();
   d["paired"] = cloud::paired();
   d["code"]   = cloud::pairingCode();
+  if (cloud::problem().length()) { d["why"] = cloud::problem() + ": " + cloud::problemHint(); d["tries"] = cloud::tries(); }
   d["screen"] = display::ready();
 }
 

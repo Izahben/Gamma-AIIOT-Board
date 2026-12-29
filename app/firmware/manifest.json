@@ -1,6 +1,6 @@
 {
   "name": "Gamma",
-  "version": "gamma-1.2.0",
+  "version": "gamma-1.2.1",
   "chip": "ESP32-S3",
   "parts": [
     {
@@ -24,8 +24,8 @@
     {
       "file": "gamma.bin",
       "offset": 65536,
-      "size": 1431584,
-      "sha256": "d6883cd89b1b750d1410eadd2f425469f352059b3248994961f2413115556f05"
+      "size": 1434096,
+      "sha256": "2a8c7a977dce213ce77785bd0ba0ba61ac1b21ef5a562bbfbc5afe5734e199ce"
     }
   ]
 }

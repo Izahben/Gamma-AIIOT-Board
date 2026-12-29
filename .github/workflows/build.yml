@@ -30,6 +30,17 @@ jobs:
         working-directory: firmware
       - uses: actions/upload-artifact@v4
         with: { name: firmware, path: app/firmware }
+      # Then run it: an emulated board has to reach the live server and get a pairing code.
+      - run: pio run -e emulator
+        working-directory: firmware
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Connect an emulated board to the live server
+        run: |
+          sudo apt-get install -y -qq libslirp0 libsdl2-2.0-0 libpixman-1-0 > /dev/null
+          curl -sSfL https://github.com/espressif/qemu/releases/download/esp-develop-9.2.2-20250817/qemu-xtensa-softmmu-esp_develop_9.2.2_20250817-x86_64-linux-gnu.tar.xz | tar xJ -C "$RUNNER_TEMP"
+          echo | openssl s_client -connect gamma.aiiotboard.workers.dev:443 -servername gamma.aiiotboard.workers.dev 2>/dev/null | sed -n '/Certificate chain/,/Server certificate/p' | grep -E ' s:| i:'
+          node cloud/tools/board-check.mjs "$RUNNER_TEMP/qemu/bin/qemu-system-xtensa" firmware/.pio/build/emulator
 
   android:
     runs-on: ubuntu-latest

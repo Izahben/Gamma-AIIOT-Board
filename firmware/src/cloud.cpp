@@ -5,6 +5,8 @@
 #include "config.h"
 #include "device_store.h"
 #include "display.h"
+#include "net.h"
+#include <lwip/dns.h>
 #include "settings.h"
 
 extern DeviceStore devices;
@@ -12,7 +14,34 @@ extern const uint8_t caBundleStart[] asm("_binary_x509_crt_bundle_start");
 extern const uint8_t caBundleEnd[]   asm("_binary_x509_crt_bundle_end");
 
 namespace cloud {
-static WebSocketsClient ws;
+// The library only says that it is not connected. This also tells when a try failed and why.
+struct Link : WebSocketsClient {
+  uint32_t failedAt() { return _lastConnectionFail; }
+  int tlsError() { char text[8]; return _client.ssl ? _client.ssl->lastError(text, sizeof text) : 0; }
+};
+static Link     ws;
+static String   why, hint;
+static uint32_t attempts = 0, lastFail = 0;
+
+static void failed(const String& reason, const String& detail) { why = reason; hint = detail; attempts++; }
+
+static void explainFailure() {
+  uint32_t at = ws.failedAt();
+  static uint32_t explained = 0;
+  if (!at || at == lastFail) return;
+  lastFail = at;
+  if (explained && millis() - explained < 1000) return;    // the library cleaning up after the same try
+  int tls = ws.tlsError();
+  // Ask for the address again: some networks cannot reach every address of the server, and the next answer may differ.
+  dns_clear_cache();
+  IPAddress ip;
+  Network.hostByName(settings.host.c_str(), ip);
+  explained = millis();
+  if (ip == IPAddress((uint32_t)0)) return failed("No internet here", "Check the Wi-Fi");
+  if (tls < -1) return failed("Secure link failed", "Error -0x" + String(-tls, HEX));
+  failed("No answer from", ip.toString());
+}
+
 static bool     started = false, linkUp = false, isPaired = false, wantState = false, wantRestart = false;
 static String   code, name = "Gamma";
 static uint32_t codeExpires = 0, nextCode = 0, lastPing = 0, lastState = 0, retry = 2000;
@@ -105,6 +134,7 @@ static void message(const char* text, size_t len) {
   } else if (t == "welcome") {
     linkUp = true;
     retry = 2000;
+    why = hint = ""; attempts = 0;
     clockOffset = (m["time"] | (int64_t)0) - (int64_t)millis();
     isPaired = m["paired"] | false;
     name = m["name"] | "Gamma";
@@ -143,8 +173,11 @@ static void onEvent(WStype_t type, uint8_t* payload, size_t len) {
     send(doc);
     lastPing = millis();
   } else if (type == WStype_DISCONNECTED) {
+    // A try that never reached the server also ends here ("TCP connection cleanup"): explainFailure() has the reason.
+    bool reached = payload && len && !String((const char*)payload).startsWith("TCP connection");
+    if (!linkUp && !wantRestart && reached && net::connected()) { failed("Server refused", String((const char*)payload).substring(0, 21)); lastFail = ws.failedAt(); }
     linkUp = false; code = "";
-    retry = min<uint32_t>(retry * 2, 60000);
+    retry = min<uint32_t>(retry * 2, reached ? 30000 : 10000);     // be back quickly after a network problem
     ws.setReconnectInterval(retry + esp_random() % 1000);
   } else if (type == WStype_TEXT) {
     message((const char*)payload, len);
@@ -167,14 +200,15 @@ void restart() {
   ws.disconnect();
   started = linkUp = isPaired = false;
   code = "";
-  if (WiFi.status() == WL_CONNECTED) begin();
+  if (net::connected()) begin();
 }
 
 void loop() {
   if (!started) return;
   if (wantRestart) { wantRestart = false; restart(); return; }
-  if (WiFi.status() != WL_CONNECTED) { if (linkUp) ws.disconnect(); return; }
+  if (!net::connected()) { if (linkUp) ws.disconnect(); return; }
   ws.loop();
+  if (!linkUp) explainFailure();
   if (!linkUp) return;
   uint32_t now = millis();
   if (now - lastPing > 25000) { lastPing = now; ws.sendTXT("ping"); }
@@ -192,6 +226,9 @@ bool online() { return linkUp; }
 bool paired() { return linkUp && isPaired; }
 String pairingCode() { return linkUp && !isPaired && (int32_t)(millis() - codeExpires) < 0 ? code : String(); }
 String boardName() { return name; }
+String problem() { return linkUp ? String() : why; }
+String problemHint() { return hint; }
+uint32_t tries() { return attempts; }
 void pushState() { wantState = true; }
 void event(const String& n, const String& text) {
   if (!linkUp) return;

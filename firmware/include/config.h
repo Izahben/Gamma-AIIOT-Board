@@ -1,6 +1,6 @@
 #pragma once
 
-#define GAMMA_FW_VERSION "gamma-1.2.0"
+#define GAMMA_FW_VERSION "gamma-1.2.1"
 
 // ---- Cloud ----
 // Where the board connects. The app can change it over USB when it flashes the board.

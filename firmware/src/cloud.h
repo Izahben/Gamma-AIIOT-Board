@@ -10,6 +10,9 @@ namespace cloud {
   bool paired();
   String pairingCode();                 // "" when linked or not available yet
   String boardName();
+  String problem();                     // why the last try failed, for the screen (21 letters a line), "" while fine
+  String problemHint();
+  uint32_t tries();
   void pushState();                     // send the state soon
   void event(const String& name, const String& text);
 }

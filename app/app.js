@@ -704,7 +704,7 @@ ROUTES.firmware = (root) => {
       let i; try { i = await con.ask('info', {}, 2500); } catch { if (!con.alive) { clearInterval(timer); setStatus('The cable was unplugged. That is fine once the board is online.'); } return; }
       latest = i.code;
       if (!ssid.value && i.ssid && document.activeElement !== ssid) ssid.value = i.ssid;
-      if (i.ssid && !save.disabled) { wst.className = 'status' + (i.online ? ' good' : ''); wst.textContent = i.online ? `Online through ${i.ssid}.` : i.wifi ? 'On Wi-Fi. Reaching the Gamma server…' : `Joining ${i.ssid}… If this takes more than 30 seconds, check the password.`; }
+      if (i.ssid && !save.disabled) { wst.className = 'status' + (i.online ? ' good' : ''); wst.textContent = i.online ? `Online through ${i.ssid}.` : i.why ? `On Wi-Fi, but the board cannot reach Gamma (try ${i.tries}). ${i.why}` : i.wifi ? 'On Wi-Fi. Reaching the Gamma server…' : `Joining ${i.ssid}… If this takes more than 30 seconds, check the password.`; }
       const next = i.paired ? 'paired' : i.code ? 'code' : 'wait';
       if (next !== stage) {
         stage = next;
