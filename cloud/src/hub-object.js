@@ -9,6 +9,7 @@ import { supabaseVerifier, AuthUnavailable } from './auth.js';
 import { buildProviders } from './providers.js';
 import { aiCheck } from './ai-check.js';
 import { cleanWord, soundsFor } from './wakeword.js';
+import { createBackupVoice } from './backup-voice.js';
 import { createTalk, talkCheck } from './talk.js';
 import { MAX_AUDIO, isWav, qwenCheck, speechCheck, transcribe } from './speech.js';
 import config from '../../app/config.json';
@@ -97,8 +98,10 @@ export class GammaHub extends DurableObject {
   async route(req, url) {
     if (req.method === 'GET' && url.pathname === '/v1/ai-check') {        // public, so few runs for everyone together
       if (!this.allow('aicheck', 10, HOUR)) throw new Fail(429, 'The AI check ran recently. Try again later.');
-      const [models, speech, voice] = await Promise.all([aiCheck(this.providers), this.env.AI ? speechCheck(this.env.AI) : null, this.env.AI ? talkCheck(this.env.AI, this.env.QWEN_API_KEY, this.providers).catch((e) => ({ ok: false, error: String(e.message).slice(0, 300) })) : qwenCheck(this.env.QWEN_API_KEY)]);
-      return { models, speech, voice };
+      const { AI, QWEN_API_KEY } = this.env, failed = (e) => ({ ok: false, error: String(e.message).slice(0, 300) });
+      const [models, speech, voice, backup] = await Promise.all([aiCheck(this.providers), AI ? speechCheck(AI) : null,
+        AI && QWEN_API_KEY ? talkCheck(AI, QWEN_API_KEY, this.providers).catch(failed) : qwenCheck(QWEN_API_KEY), AI ? talkCheck(AI, null, this.providers, this.backupVoice(['Arm'])).catch(failed) : null]);
+      return { models, speech, voice, backup };
     }
     const token = /^Bearer (.+)$/.exec(req.headers.get('Authorization') ?? '')?.[1];
     const user = token ? await this.verify(token) : null;
@@ -250,6 +253,8 @@ export class GammaHub extends DurableObject {
     return this.summary(b);
   }
 
+  backupVoice(names) { return () => createBackupVoice({ ai: this.env.AI, providers: this.providers, names, log: (x) => console.warn(x) }); }
+
   async addDevice(b, input) { await this.svc.addDevice(b.id, input); return this.stateOf(b); }
 
   async setPins(b, { pins, hw }) {
@@ -366,11 +371,13 @@ export class GammaHub extends DurableObject {
           now?.stop();
           const refuse = (text) => send({ t: 'talk', s: 'end', why: 'error', text });
           if (!row.owner_id) return refuse('Link me to your account first.');
-          if (!this.env.QWEN_API_KEY) return refuse('Voice is not set up on this server.');
+          if (!this.env.QWEN_API_KEY && !this.env.AI) return refuse('Voice is not set up on this server.');
           if (!this.allow(`talk:${row.owner_id}`, 12, 60_000) || !this.allow(`talkday:${row.owner_id}`, Number(this.env.TALK_DAILY_LIMIT || 300), 24 * HOUR)) return refuse('You reached the voice limit for now.');
-          const talk = createTalk({ key: this.env.QWEN_API_KEY, url: this.env.QWEN_URL || undefined, board: row, svc: this.svc, hub: this.hub, providers: this.providers,
+          const talk = createTalk({ key: (this.qwenRest ?? 0) > Date.now() ? null : this.env.QWEN_API_KEY, url: this.env.QWEN_URL || undefined, board: row, svc: this.svc, hub: this.hub, providers: this.providers,
             history: (chat) => this.q.lately.all(chat).reverse(), log: (x) => console.warn(x),
             toBoard: (o) => (o instanceof Uint8Array ? this.hub.sendAudio(id, o) : this.hub.sendToBoard(id, o)),
+            backup: this.env.AI ? this.backupVoice((this.svc.getState(id)?.devices ?? []).map((d) => d.name)) : null,
+            onRefused: (why) => { if (why !== 'no key') this.qwenRest = Date.now() + 5 * 60_000; },     // do not lose a second on it every time
             onEnd: () => { if (this.talks.get(id) === talk) this.talks.delete(id); } });
           this.talks.set(id, talk);
         } else if (m.act === 'played') now?.played();

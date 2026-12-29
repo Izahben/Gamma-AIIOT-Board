@@ -33,7 +33,7 @@ export async function openQwen(key, url = QWEN_URL) {
 }
 
 // board: the database row. toBoard(object | Uint8Array) sends to it. prompt/tools can be replaced for the live check.
-export function createTalk({ key, url, board, toBoard, svc, hub, providers, history = () => [], runTools = runTool, fetchImpl = fetch, onEnd = () => {}, log = () => {} }) {
+export function createTalk({ key, url, board, toBoard, svc, hub, providers, history = () => [], runTools = runTool, fetchImpl = fetch, backup = null, onRefused = () => {}, onEnd = () => {}, log = () => {} }) {
   const state = svc.getState(board.id), chat = svc.pickChat(board.id);
   let qwen = null, ready = false, over = false, timer = null, waiting = [], waitingSize = 0;
   let encoder = createEncoder(), resample = (x) => x, rate = 24_000;
@@ -61,10 +61,23 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
   }
 
   async function connect() {
-    try { qwen = await openQwen(key, url); } catch (err) { log(`voice: ${err.message}`); return end('error', 'Voice is not available right now.'); }
-    if (over) { try { qwen.close(1000); } catch { /* closed */ } return; }
-    qwen.addEventListener('message', (e) => { try { on(JSON.parse(e.data)); } catch (err) { log(`voice event: ${err.message}`); } });
-    qwen.addEventListener('close', (e) => { if (!over) { log(`voice: Qwen closed ${e.code} ${e.reason}`); end('error', 'The voice service stopped. Try again.'); } });
+    if (!key) return useBackup('no key');
+    let ws; try { ws = await openQwen(key, url); } catch (err) { return useBackup(err.message); }
+    attach(ws);
+  }
+  // Qwen refused before the conversation began: the backup takes over, and the words said so far are not lost.
+  function useBackup(why) {
+    log(`voice: Qwen is not available: ${why}`); onRefused(why); times.refused = why;
+    if (over) return;
+    if (!backup || times.backup) return end('error', 'Voice is not available right now.');
+    try { qwen?.close(1000); } catch { /* already closed */ }
+    times.backup = true; attach(backup());
+  }
+  function attach(ws) {
+    if (over) { try { ws.close(1000); } catch { /* closed */ } return; }
+    qwen = ws;
+    ws.addEventListener('message', (e) => { if (ws !== qwen) return; try { on(JSON.parse(e.data)); } catch (err) { log(`voice event: ${err.message}`); } });
+    ws.addEventListener('close', (e) => { if (over || ws !== qwen) return; if (!ready) return useBackup(`closed ${e.code}`); log(`voice: Qwen closed ${e.code} ${e.reason}`); end('error', 'The voice service stopped. Try again.'); });
   }
 
   function on(m) {
@@ -113,11 +126,11 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
       case 'response.done': active = false; void done(); break;
       case 'error':
         log(`voice error: ${JSON.stringify(m.error ?? m).slice(0, 300)}`);
-        if (!ready) end('error', 'Voice is not available right now.');
+        if (!ready) useBackup(m.error?.message ?? 'error');
         break;
       default:
         // Account problems (no credit, model not allowed) come without a type, and then Qwen hangs up.
-        if (!m.type) { log(`voice: Qwen says ${JSON.stringify(m).slice(0, 500)}`); end('error', 'The voice service refused. Check the Qwen account.'); }
+        if (!m.type) { const why = `${m.code}: ${m.message}`.slice(0, 300); if (ready) { log(`voice: ${why}`); end('error', 'The voice service refused. Try again.'); } else useBackup(why); }
         break;
     }
   }
@@ -172,8 +185,8 @@ export function createTalk({ key, url, board, toBoard, svc, hub, providers, hist
 }
 
 // For the live check: a machine voice gives two orders to a pretend board, through the real Qwen.
-export async function talkCheck(ai, key, providers) {
-  if (!key) return { ok: false, error: 'QWEN_API_KEY is not set' };
+export async function talkCheck(ai, key, providers, backup = null) {
+  if (!key && !backup) return { ok: false, error: 'QWEN_API_KEY is not set' };
   const speak = async (text) => {
     const out = await ai.run('@cf/deepgram/aura-1', { text, encoding: 'linear16', container: 'none', sample_rate: 16000 });
     const raw = await new Response(out instanceof Response ? out.body : out).arrayBuffer();
@@ -184,19 +197,19 @@ export async function talkCheck(ai, key, providers) {
   const svc = { getState: () => ({ devices, climate: null, voice: { word: 'Gamma' } }), pickChat: () => null, addExchange: (b, c, s, q, a) => { log.push({ heard: q, said: a }); return { chat: 1 }; }, trace() {} };
   const results = [];
   let next; const reached = () => new Promise((r) => { next = r; });
-  const talk = createTalk({ key, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ problem: x }), onEnd: (e) => next?.(e.why),
+  const talk = createTalk({ key, backup, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ problem: x }), onEnd: (e) => next?.(e.why),
     runTools: async (name, args) => { used.push({ name, args }); return name === 'add_device' && !args.name ? { error: 'Ask the user for a name.' } : { ok: true }; },
     toBoard: (o) => { if (o instanceof Uint8Array) t.audio += o.length; else if (o.t === 'cap' && o.who === 'gamma') t.captions += o.text; else if (o.t === 'face') t.moods.push(o.f); else if (o.t === 'talk' && o.s === 'said') next?.('said'); } });
   try {
     for (const text of ['Set the arm to forty five degrees.', 'Create an L E D on G P I O twelve.', 'Good night, go to sleep.']) {
       const pcm = await speak(text), enc = createEncoder(), done = reached(), full = new Int16Array(pcm.length + 32_000); full.set(pcm, 4000);
       for (const f of enc.push(full)) { talk.audio(f); await new Promise((r) => setTimeout(r, 30)); }     // about twice as fast as a person
-      const why = await Promise.race([done, new Promise((r) => setTimeout(() => r('timeout'), 20_000))]);
+      const why = await Promise.race([done, new Promise((r) => setTimeout(() => r('timeout'), 25_000))]);
       results.push({ text, why, answer_ms: talk.times.answer });
       if (why !== 'said') break;
       talk.played(); if (talk.over) break;
     }
   } finally { talk.stop(); }
   const servo = used.some((u) => u.name === 'set_servo' && u.args.angle === 45), made = used.some((u) => u.name === 'add_device' && u.args.name);
-  return { ok: servo && !made && t.audio > 0 && log.some((x) => x.said), servo, invented_a_name: made, slept: used.some((u) => u.name === 'end_conversation' && u.args.sleep), ready_ms: talk.times.ready, voice_rate: talk.times.rate, audio_kb: Math.round(t.audio / 1024), moods: t.moods, used, results, log };
+  return { ok: servo && !made && t.audio > 0 && log.some((x) => x.said), servo, invented_a_name: made, slept: used.some((u) => u.name === 'end_conversation' && u.args.sleep), ready_ms: talk.times.ready, refused: talk.times.refused, voice_rate: talk.times.rate, audio_kb: Math.round(t.audio / 1024), moods: t.moods, used, results, log };
 }

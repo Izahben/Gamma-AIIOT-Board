@@ -1,7 +1,7 @@
 // A stand-in for Qwen real-time that follows its protocol. script: list of turns {hears, says, calls: [{name, args}]}.
 // A turn starts when it has heard loud sound followed by half a second of quiet, as the real one does.
 import { WebSocketServer } from 'ws';
-export async function startFakeQwen(script, port = 0) {
+export async function startFakeQwen(script, port = 0, refusal = null) {
   const wss = new WebSocketServer({ port, host: '127.0.0.1' }); await new Promise((r) => wss.once('listening', r));
   const log = { sessions: [], outputs: [], loud: 0, samples: 0, cancels: 0, auth: [] };
   wss.on('connection', (ws, req) => {
@@ -16,6 +16,7 @@ export async function startFakeQwen(script, port = 0) {
       send('response.audio_transcript.done', { transcript: text }); send('response.done', { response: { status: 'completed' } });
     };
     send('session.created', { session: { model: 'fake' } });
+    if (refusal) { ws.send(JSON.stringify(refusal)); setTimeout(() => ws.terminate(), 2000); return; }
     ws.on('message', (d) => {
       const m = JSON.parse(d);
       if (m.type === 'session.update') { log.sessions.push(m.session); rate = m.session.audio.output.format.sample_rate; send('session.updated', { session: { audio: { output: { format: { sample_rate: rate } } } } }); }

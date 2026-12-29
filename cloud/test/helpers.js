@@ -60,7 +60,7 @@ export async function startServer({ ai = {}, bindings = {}, supabase, appDir, he
   // Stands in for Workers AI: "hears" the given words, and repeats the hint it was given when hears is '(hint)'.
   const mf = new Miniflare({ ...(port ? { port } : {}), workers: [main, ...(hears ? [{ name: 'ai', modules: true, compatibilityDate: '2026-07-15', script: `import { WorkerEntrypoint } from 'cloudflare:workers';
     export default { fetch() { return new Response('') } };
-    export class Speech extends WorkerEntrypoint { run(model, input) { return { text: ${JSON.stringify(hears)} === '(hint)' ? input.initial_prompt + ' ' + input.audio.length : ${JSON.stringify(hears)} }; } }` }] : [])] });
+    export class Speech extends WorkerEntrypoint { run(model, input) { if (model.includes('aura')) return new Response(new Int16Array(16000 * 0.3).fill(5000).buffer).body; return { text: ${JSON.stringify(hears)} === '(hint)' ? input.initial_prompt + ' ' + input.audio.length : ${JSON.stringify(hears)} }; } }` }] : [])] });
   const base = String(await mf.ready).replace(/\/$/, '').replace('localhost', '127.0.0.1');
 
   async function call(method, p, token, body) {

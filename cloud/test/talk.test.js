@@ -64,3 +64,16 @@ test('the AI sets up devices: asks for the name, never invents one, renames and 
   assert.equal((await say('Put a switch called Wall on 14 that toggles the pump')).ok, true); assert.deepEqual([board.devices[2].action, board.devices[2].target], ['toggle', 13]);
   assert.equal((await say('Rename Pump to Fan')).ok, true); assert.equal((await say('Delete Fan')).ok, true); assert.deepEqual(board.devices.map((d) => d.name), ['Kitchen light', 'Wall']); board.close();
 });
+
+test('Qwen refuses the account: the backup voice takes over with the same words and tools', async (t) => {
+  const refusing = await startFakeQwen([], 0, { code: 'AccessDenied.Unpurchased', message: 'Access to model denied.' }); t.after(() => refusing.close());
+  const s = await startServer({ hears: 'Turn on Beta.', ai: { one: (b) => (lastRole(b) === 'tool' ? text('Beta is on. Anything else?') : toolCall('set_device', { name: 'Beta', on: true })) }, bindings: { QWEN_API_KEY: 'k', QWEN_URL: 'https://qwen.test/', QWEN_FAKE: refusing.url } }); t.after(() => s.close());
+  const { board, id } = await s.pairedBoard(TOKEN_A, (x) => { x.devices.push({ gpio: 12, name: 'Beta', type: 'led', on: false }); }); const log = board.talkLog;
+  const speak = () => { const e = createEncoder(); for (const f of e.push(Int16Array.from([...tone(400, 60), ...tone(700), ...tone(1300, 60)]))) board.sound(f); };
+  for (let round = 1; round <= 2; round++) {
+    board.talk('start'); speak(); await until(() => log.filter((x) => x.s === 'said').length === round); assert.equal(board.devices[0].on, true); board.devices[0].on = false;
+    assert.deepEqual(log.filter((x) => x.t === 'talk').slice(-4).map((x) => x.s), ['hear', 'think', 'speak', 'said']);
+  }
+  assert.equal(log.filter((x) => x.who === 'gamma').map((x) => x.text).join(''), 'Beta is on. Anything else?'.repeat(2)); assert.ok(log.some((x) => x.audio)); assert.ok(log.some((x) => x.who === 'you' && x.text === 'Turn on Beta.'));
+  assert.equal(refusing.log.auth.length, 1, 'does not ask Qwen again right away'); assert.equal((await s.call('GET', `/v1/boards/${id}/messages`, TOKEN_A)).json.length, 4); board.close();
+});
