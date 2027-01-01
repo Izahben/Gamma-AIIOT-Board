@@ -1,0 +1,2 @@
+Update the board from the app, without a cable
+Goes back to the old version by itself if a new one cannot reach the server

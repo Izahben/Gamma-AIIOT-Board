@@ -1,7 +1,11 @@
 {
   "name": "Gamma",
-  "version": "gamma-1.5.0",
+  "version": "gamma-1.6.0",
   "chip": "ESP32-S3",
+  "notes": [
+    "Update the board from the app, without a cable",
+    "Goes back to the old version by itself if a new one cannot reach the server"
+  ],
   "parts": [
     {
       "file": "bootloader.bin",
@@ -27,9 +31,9 @@
     {
       "file": "gamma.bin",
       "offset": 65536,
-      "size": 1701088,
-      "sha256": "6cb24de5af5c9f80b1987cad3ac10bd98798c5be5d8c3f05b45b7b7edb667f01",
-      "md5": "55770f3944b79b6064c72c6bb9152570"
+      "size": 1708496,
+      "sha256": "f1d440fe826eff8cb44c2df343942930361e2ddc9f0557a6c6430e033f239695",
+      "md5": "5db61f662734a4357467568e786a4492"
     },
     {
       "file": "voice.bin",

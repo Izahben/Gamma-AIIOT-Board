@@ -9,7 +9,7 @@ const late = (ms, what) => new Promise((_, no) => setTimeout(() => no(new Error(
 export async function transcribe(ai, bytes, names = []) {
   const out = await Promise.race([ai.run(STT, {
     audio: Buffer.from(bytes).toString('base64'), task: 'transcribe', language: 'en', vad_filter: true, condition_on_previous_text: false,
-    initial_prompt: `A person talks to Gamma, a home assistant.${names.length ? ` Their devices: ${names.join(', ')}.` : ''}`,
+    initial_prompt: `A person talks to Gamma, a home assistant: turn on the LED, create a relay on GPIO 12, set the servo to 45 degrees.${names.length ? ` Their devices: ${names.join(', ')}.` : ''}`,
   }), late(25_000, 'timed out')]);
   return String(out?.text ?? '').trim();
 }

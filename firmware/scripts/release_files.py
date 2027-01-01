@@ -17,7 +17,8 @@ def release(source, target, env):
              ("boot_app0.bin", boot_app0, 0xE000), ("gamma.bin", os.path.join(build, "firmware.bin"), 0x10000),
              ("voice.bin", os.path.join(project, "models", "voice.bin"), 0x810000)]
     version = re.search(r'GAMMA_FW_VERSION\s+"([^"]+)"', open(os.path.join(project, "include", "config.h")).read()).group(1)
-    manifest = {"name": "Gamma", "version": version, "chip": "ESP32-S3", "parts": []}
+    manifest = {"name": "Gamma", "version": version, "chip": "ESP32-S3",
+                "notes": [l.strip() for l in open(os.path.join(project, "NOTES.txt"), encoding="utf-8") if l.strip()], "parts": []}
     for name, src, offset in parts:
         shutil.copyfile(src, os.path.join(out, name))
         data = open(src, "rb").read()

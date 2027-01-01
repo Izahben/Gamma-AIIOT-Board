@@ -5,6 +5,7 @@
 //
 // It registers, prints a pairing code to enter in the app, then answers commands.
 // Its identity is saved in .sim-board.json so it stays the same board between runs.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
@@ -27,6 +28,7 @@ export class SimBoard {
     this.devices = [];
     this.pins = { mic_sck: 4, mic_ws: 5, mic_sd: 6, amp_bclk: 7, amp_lrc: 8, amp_din: 9, oled_sda: 10, oled_scl: 11, batt_adc: 1, sensor_sda: null, sensor_scl: null };
     this.climate = null;
+    this.ota = true; this.broken = null;       // broken: 'sum' damages the download, 'boot' means the new version does not start
     this.level = { status: 'ok', volts: 3.92, percent: 66 };
     this.talkLog = [];
     this.voice = { on: true, word: 'Gamma', sensitivity: 2, volume: 60, status: 'listening', level: 40, wakes: 0 };
@@ -57,7 +59,7 @@ export class SimBoard {
   }
 
   info() {
-    return { fw: this.fw, chip: 'ESP32-S3 (simulated)', flashMB: 16, ssid: 'Gamma', ip: '192.168.4.1', heap: 200000, uptime: 42 };
+    return { fw: this.fw, chip: 'ESP32-S3 (simulated)', flashMB: 16, ssid: 'Gamma', ip: '192.168.4.1', heap: 200000, uptime: 42, ota: this.ota };
   }
 
   readClimate() { return this.climate && (this.plugged ? { name: this.climate, ok: true, ...this.plugged } : { name: this.climate, ok: false }); }
@@ -76,11 +78,13 @@ export class SimBoard {
       let welcomed = false;
       ws.on('open', () => ws.send(JSON.stringify({ t: 'hello', ...this.identity, fw: this.fw, state: this.fullState() })));
       ws.on('message', (data, binary) => {
+        if (binary && data[0] === 2) return this.#piece(data);
         if (binary) { this.talkLog.push({ audio: data.length }); return; }
         if (data.toString() === 'pong') return;
         const msg = JSON.parse(data.toString());
         if (msg.t === 'welcome') { welcomed = true; this.clockOffset = msg.time - Date.now(); this.paired = msg.paired; resolve(msg); }
         else if (msg.t === 'cmd') this.#handle(msg);
+        else if (msg.t === 'fw_error') { this.job = null; this.ws.send(JSON.stringify({ t: 'update', percent: 0, error: msg.error })); }
         else if (['talk', 'cap', 'face'].includes(msg.t)) { this.talkLog.push(msg); this.onTalk?.(msg); }
         else if (msg.t === 'reply') { this.pending.get(msg.rid)?.(msg); this.pending.delete(msg.rid); }
         else if (msg.t === 'paired') { this.paired = true; this.log('paired'); }
@@ -122,11 +126,26 @@ export class SimBoard {
     this.ws.send(JSON.stringify({ t: 'res', id, ok, ...(ok ? { data: payload } : { error: payload }) }));
   }
 
+  // An update without a cable, as firmware/src/ota.cpp does it.
+  #askPiece() { const j = this.job; this.ws.send(JSON.stringify({ t: 'fw', version: j.version, at: j.got, n: Math.min(16384, j.size - j.got) })); }
+  #piece(data) {
+    const j = this.job; if (!j || data.readUInt32LE(1) !== j.got) return;
+    j.parts.push(data.subarray(5)); j.got += data.length - 5;
+    if (j.got < j.size) { if (j.got % 16384 === 0) { if (j.got % 262144 === 0) this.ws.send(JSON.stringify({ t: 'update', percent: Math.floor(j.got * 100 / j.size) })); this.#askPiece(); } return; }
+    this.job = null; const sum = createHash('sha256').update(Buffer.concat(j.parts)).update(this.broken === 'sum' ? 'x' : '').digest('hex');
+    if (sum !== j.sha256) return this.ws.send(JSON.stringify({ t: 'update', percent: 100, error: 'The download was damaged. Nothing was changed, try again' }));
+    this.ws.send(JSON.stringify({ t: 'update', percent: 100 })); if (this.broken !== 'boot') this.fw = j.version;
+    setTimeout(() => { this.close(); setTimeout(() => this.connect().catch(() => {}), this.restartMs ?? 100); }, 50);
+  }
+
   #handle({ id, op, args = {}, expires }) {
     if (expires && Date.now() + this.clockOffset > expires) return;   // too late: the app already gave up on it
     const dev = this.devices.find((d) => d.gpio === args.gpio);
     switch (op) {
       case 'state': return this.#reply(id, true, this.fullState());
+      case 'update':
+        if (args.version === this.fw) return this.#reply(id, false, 'This board already has that version');
+        this.job = { ...args, parts: [], got: 0 }; this.#reply(id, true, {}); return this.#askPiece();
       case 'upsert': {
         const why = BLOCKED(args.gpio);
         if (why) return this.#reply(id, false, `GPIO ${args.gpio} ${why}`);

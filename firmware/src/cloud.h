@@ -19,6 +19,8 @@ namespace cloud {
 #ifdef GAMMA_NO_RADIO
   void blockUsualAddress();             // for the automatic test
 #endif
+  void askFirmware(const String& version, uint32_t at, uint32_t n);      // for ota.cpp
+  void updateSays(int percent, const String& error);
   void pushState();                     // send the state soon
   void event(const String& name, const String& text);
 }

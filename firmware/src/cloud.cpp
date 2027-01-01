@@ -8,6 +8,7 @@
 #include "device_store.h"
 #include "display.h"
 #include "net.h"
+#include "ota.h"
 #include "settings.h"
 #include "talk.h"
 #include "voice.h"
@@ -133,6 +134,8 @@ static void command(JsonDocument& msg) {
     err = climate::set(a["name"] | "", a["sda"] | -1, a["scl"] | -1);
   } else if (op == "voice") {
     err = voice::set(a);
+  } else if (op == "update") {
+    err = ota::start(a); full = false;
   } else if (op == "climate_off") {
     climate::remove();
   } else {
@@ -160,6 +163,7 @@ static void message(const char* text, size_t len) {
     wantRestart = true;
   } else if (t == "welcome") {
     linkUp = true;
+    ota::linked();
     retry = 2000;
     why = hint = ""; attempts = 0;
     clockOffset = (m["time"] | (int64_t)0) - (int64_t)millis();
@@ -179,6 +183,8 @@ static void message(const char* text, size_t len) {
     display::flash("Linked to your account");
   } else if (t == "talk" || t == "cap" || t == "face") {
     talk::message(m);
+  } else if (t == "fw_error") {
+    ota::failed(m["error"] | "The update stopped");
   } else if (t == "name") {
     name = m["name"] | "Gamma";
   } else if (t == "unpaired") {
@@ -210,7 +216,7 @@ static void onEvent(WStype_t type, uint8_t* payload, size_t len) {
   } else if (type == WStype_TEXT) {
     message((const char*)payload, len);
   } else if (type == WStype_BIN) {
-    talk::audio(payload, len);
+    if (len && payload[0] == 2) ota::data(payload, len); else talk::audio(payload, len);
   }
 }
 
@@ -241,7 +247,7 @@ void loop() {
   if (wantRestart) { wantRestart = false; restart(); return; }
   if (!net::connected()) { if (linkUp) ws.disconnect(); return; }
   // During a conversation many small messages arrive: read several each time round.
-  for (int i = talk::active() ? 8 : 1; i > 0; i--) ws.loop();
+  for (int i = talk::active() || ota::active() ? 8 : 1; i > 0; i--) ws.loop();
   if (!linkUp) return;
   uint32_t now = millis();
   if (now - lastPing > 25000) { lastPing = now; ws.sendTXT("ping"); }
@@ -271,6 +277,18 @@ void talk(const char* act) {
   if (!linkUp) return;
   JsonDocument doc;
   doc["t"] = "talk"; doc["act"] = act;
+  send(doc);
+}
+void askFirmware(const String& version, uint32_t at, uint32_t n) {
+  JsonDocument doc;
+  doc["t"] = "fw"; doc["version"] = version; doc["at"] = at; doc["n"] = n;
+  send(doc);
+}
+void updateSays(int percent, const String& error) {
+  if (!linkUp) return;
+  JsonDocument doc;
+  doc["t"] = "update"; doc["percent"] = percent;
+  if (error.length()) doc["error"] = error;
   send(doc);
 }
 void pushState() { wantState = true; }

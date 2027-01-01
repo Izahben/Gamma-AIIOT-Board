@@ -9,6 +9,7 @@ import { supabaseVerifier, AuthUnavailable } from './auth.js';
 import { openrouterVoice } from './openrouter-voice.js';
 import { openrouterCheck } from './openrouter.js';
 import { buildProviders } from './providers.js';
+import { createFirmware } from './firmware.js';
 import { aiCheck } from './ai-check.js';
 import { cleanWord, soundsFor } from './wakeword.js';
 import { createBackupVoice } from './backup-voice.js';
@@ -44,6 +45,8 @@ export class GammaHub extends DurableObject {
     this.hub = new Hub(ctx);
     this.svc = createBoardService({ db, hub: this.hub });
     this.allow = createLimiter(db);
+    this.firmware = createFirmware(env.ASSETS);
+    this.updates = new Map();                              // board id -> its update without a cable: { version, percent, error? }
     this.talks = new Map();                                // board id -> its spoken conversation
     this.providers = buildProviders(env);
     this.agent = createAgent({ db, hub: this.hub, svc: this.svc, providers: this.providers, log: (m) => console.warn(m) });
@@ -113,6 +116,7 @@ export class GammaHub extends DurableObject {
     const at = `${req.method} ${parts.length > 1 && parts[0] === 'boards' && parts[1] !== 'claim' ? ['boards', ':id', ...parts.slice(2)].join('/') : parts.join('/')}`;
 
     if (at === 'GET me') return { id: user.id, email: user.email };
+    if (at === 'GET firmware') { const { version, size, notes } = await this.firmware.latest(); return { version, size, notes }; }
     if (at === 'GET boards') return this.q.mine.all(user.id).map((b) => this.summary(b));
     if (at === 'POST boards/claim') return this.claim(user, await readBody(req, ['code']));
     if (!at.includes(':id')) throw new Fail(404, 'Not found.');
@@ -166,6 +170,14 @@ export class GammaHub extends DurableObject {
         if (taken) throw bad(`GPIO ${taken.gpio} is already used by the device "${taken.name}".`);
         await this.svc.command(b.id, 'climate', { name: name.trim(), sda, scl });
         return this.stateOf(b);
+      }
+      case 'POST boards/:id/update': {
+        await readBody(req, []);
+        if (!this.allow(`update:${b.id}`, 10, 900_000)) throw new Fail(429, 'Too many tries. Wait a few minutes.');
+        const { version, size, sha256 } = await this.firmware.latest();
+        this.updates.set(b.id, { version, percent: 0 });
+        try { await this.svc.command(b.id, 'update', { version, size, sha256 }); } catch (err) { this.updates.delete(b.id); throw err; }
+        return { ok: true, version };
       }
       case 'POST boards/:id/sensor/remove':
         await readBody(req, []);
@@ -230,7 +242,13 @@ export class GammaHub extends DurableObject {
   }
 
   summary(b) { return { id: b.id, name: b.name, online: this.hub.isOnline(b.id), pairedAt: b.paired_at, lastSeen: b.last_seen, fw: b.fw }; }
-  stateOf(b) { return { ...(this.svc.getState(b.id) ?? { info: {}, devices: [], blocked: {}, pins: {}, hw: {} }), name: b.name, online: this.hub.isOnline(b.id) }; }
+  stateOf(b) { return { ...(this.svc.getState(b.id) ?? { info: {}, devices: [], blocked: {}, pins: {}, hw: {} }), name: b.name, online: this.hub.isOnline(b.id), update: this.updates.get(b.id) ?? null }; }
+
+  // Tell the owner how the update goes. It is over when the board comes back with the new version, or with the old one.
+  updateNews(row, news) {
+    if (news.done || news.error) this.updates.delete(row.id); else this.updates.set(row.id, { version: news.version, percent: news.percent });
+    this.hub.pushToUser(row.owner_id, { t: 'update', id: row.id, ...news });
+  }
 
   // The free AI allowance is shared by everyone, so one person cannot use it all up.
   checkAiLimits(userId) {
@@ -352,6 +370,9 @@ export class GammaHub extends DurableObject {
       send({ t: 'welcome', paired: Boolean(row.owner_id), name: row.name, time: Date.now() });
       if (m.state) this.svc.saveState(row.id, m.state);
       this.hub.pushToUser(row.owner_id, { t: 'board', id: row.id, online: true });
+      const u = this.updates.get(row.id);
+      if (u && fw === u.version) this.updateNews(row, { version: fw, done: true });
+      else if (u?.percent === 100) this.updateNews(row, { version: u.version, error: 'The new version did not work on this board, so it went back to the old one.' });
       return;
     }
 
@@ -362,6 +383,20 @@ export class GammaHub extends DurableObject {
     switch (m.t) {
       case 'res': this.hub.handleReply(id, m); break;
       case 'state': if (this.allow(`state:${id}`, 120, 60_000)) this.svc.saveState(id, m); break;
+      case 'fw': {                                         // the board asks for a piece of its new firmware
+        if (!this.allow(`fw:${id}`, 2000, HOUR)) return send({ t: 'fw_error', error: 'Too many downloads. Try again in an hour' });
+        this.firmware.pieces(m.version, m.at, m.n).then((list) => {
+          if (!list) return send({ t: 'fw_error', error: 'A newer version came out meanwhile. Start the update again' });
+          for (const p of list) this.hub.sendAudio(id, p);
+        }).catch((err) => console.error(`firmware: ${err.message}`));          // the board asks again
+        break;
+      }
+      case 'update': {
+        const u = this.updates.get(id), percent = Number.isInteger(m.percent) ? Math.max(0, Math.min(100, m.percent)) : 0;
+        this.updateNews(row, { version: u?.version ?? '', percent, ...(m.error ? { error: String(m.error).slice(0, 200) } : {}) });
+        if (m.error || percent === 100) this.firmware.tidy();
+        break;
+      }
       case 'code':
         if (row.owner_id) send({ t: 'paired', name: row.name });
         else if (this.allow(`code:${id}`, 20, HOUR)) send({ t: 'code', ...this.issueCode(id) });

@@ -27,7 +27,7 @@ export function sanitizeState(raw) {
   const str = (v, n = 40) => (typeof v === 'string' ? v.slice(0, n) : undefined);
   const num = (v) => (Number.isFinite(v) ? v : undefined);
   const info = { fw: str(i.fw), chip: str(i.chip), flashMB: num(i.flashMB), ssid: str(i.ssid), ip: str(i.ip, 45), heap: num(i.heap), uptime: num(i.uptime), rssi: num(i.rssi),
-    screen: typeof i.screen === 'boolean' ? i.screen : undefined };
+    screen: typeof i.screen === 'boolean' ? i.screen : undefined, ota: i.ota === true ? true : undefined };
   for (const k of Object.keys(info)) if (info[k] === undefined) delete info[k];
   const blocked = {};
   if (raw.blocked && typeof raw.blocked === 'object') {

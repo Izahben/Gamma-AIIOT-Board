@@ -181,6 +181,7 @@ function batteryText() {
 
 function paintBoardChip() {
   const b = selected();
+  $('update-new').classList.toggle('hidden', !updateWaiting());
   $('board-name').textContent = b ? b.name : 'No board';
   $('board-dot').classList.toggle('live', Boolean(b && b.online));
   const level = b?.online ? batteryLevel() : null, chip = $('board-battery');
@@ -231,6 +232,8 @@ function onLive(m) {
     view.onChatDeleted?.(m.chat);
   } else if (m.t === 'event' && m.id === app.boardId) {
     toast(m.text || m.name);
+  } else if (m.t === 'update' && m.id === app.boardId) {
+    updateNews(m);
   } else if (m.t === 'unlinked') {
     loadBoards().then(refreshView).catch(() => {});
   }
@@ -818,6 +821,55 @@ ROUTES.settings = (root) => {
 
 // Plug in, flash, Wi-Fi, link. Kept outside the page so moving around the app does not lose the cable.
 const cable = { port: null, con: null };
+// ---------------------------------------------------------------- update without a cable
+const shortVersion = (v) => (v ? String(v).replace(/^gamma-/, '') : 'unknown');
+function newer(a, b) {
+  const n = (v) => shortVersion(v).split('.').map((x) => Number(x) || 0), x = n(a), y = n(b);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
+const updateWaiting = () => Boolean(selected() && app.latest && app.state?.info?.fw && newer(app.latest.version, app.state.info.fw));
+async function loadLatest() { try { app.latest = await call('GET', '/v1/firmware'); paintBoardChip(); } catch { /* shown on the page itself */ } }
+function updateNews(m) {
+  if (!app.state) return;
+  app.state.update = m.done || m.error ? null : { version: m.version, percent: m.percent };
+  app.updateResult = m.done ? { ok: true, text: `Done. This board now runs version ${shortVersion(m.version)}.` } : m.error ? { ok: false, text: m.error } : null;
+  if (m.done) { app.state.info = { ...app.state.info, fw: m.version }; toast('Your board is up to date'); } else if (m.error) toast(m.error);
+  paintBoardChip(); view.update?.();
+}
+ROUTES.update = (root) => {
+  if (!selected()) return root.append(h('h1', {}, 'Update board'), noBoard('update it'));
+  const now = h('dd'), next = h('dd'), notes = h('ul', { class: 'hint' }), say = h('p', { class: 'status', role: 'status' });
+  const bar = h('progress', { max: '100', value: '0', 'aria-label': 'Update progress' }), btn = h('button', { class: 'btn btn-accent', type: 'button' }, 'Update now');
+  let sending = false;
+  const tell = (text, cls = '') => { say.className = 'status ' + cls; say.textContent = text; };
+  const paint = () => {
+    if (app.state?.update && app.state.info?.fw === app.state.update.version) updateNews({ version: app.state.info.fw, done: true });
+    const s = app.state, u = s?.update, l = app.latest, fw = s?.info?.fw, online = Boolean(selected()?.online), r = app.updateResult;
+    now.textContent = shortVersion(fw); next.textContent = l ? shortVersion(l.version) : '…';
+    notes.replaceChildren(...(updateWaiting() ? l.notes : []).map((t) => h('li', {}, t)));
+    bar.classList.toggle('hidden', !u); bar.value = u?.percent ?? 0;
+    btn.classList.toggle('hidden', !updateWaiting() || Boolean(u)); btn.disabled = sending || !online || !s?.info?.ota;
+    if (u) return tell(u.percent < 100 ? `Updating: ${u.percent}%. Keep the board switched on.` : 'Restarting with the new version. This takes up to a minute…');
+    if (r) return tell(r.text, r.ok ? 'good' : 'bad');
+    if (!l || !fw) return tell(l ? 'This board has not told its version yet. Switch it on.' : 'Looking for the newest version…');
+    if (!updateWaiting()) return tell('This board is up to date.', 'good');
+    if (!s.info.ota) return tell('This version cannot update itself yet. Flash it once more with the USB cable on the Firmware page. After that, updates work from here.');
+    tell(online ? 'A new version is ready. Your devices may switch off for a few seconds when the board restarts.' : 'A new version is ready, but the board is offline. Switch it on first.');
+  };
+  btn.addEventListener('click', async () => {
+    sending = true; app.updateResult = null; paint();
+    try { const r = await call('POST', boardPath('/update'), {}); app.state.update ??= { version: r.version, percent: 0 }; }
+    catch (e) { app.updateResult = { ok: false, text: e.message }; } finally { sending = false; paint(); }
+  });
+  app.updateResult = null;
+  root.append(h('h1', {}, 'Update board'), h('p', { class: 'muted' }, `Send the newest Gamma software to ${selected().name} over the internet. No cable needed.`),
+    h('div', { class: 'card', style: 'margin-top:14px' }, h('dl', { class: 'facts' }, h('dt', {}, 'On this board'), now, h('dt', {}, 'Newest version'), next), notes, h('div', { class: 'row' }, btn), bar, say));
+  view.update = paint;
+  view.refresh = async () => { await loadLatest(); paint(); };
+  paint(); void loadLatest().then(() => { if (view.update === paint) { paint(); if (!app.latest) tell('Could not look for updates. Pull down to try again.', 'bad'); } });
+};
+
 ROUTES.firmware = (root) => {
   view.noPull = true;                                // never while a board is being written
   root.append(h('h1', {}, 'Firmware'), h('p', { class: 'muted' }, 'Install Gamma on a board with a USB cable, then link it to your account.'));
@@ -1037,7 +1089,7 @@ async function enterApp() {
   $('auth-screen').classList.add('hidden'); $('shell').classList.remove('hidden');
   if (!location.hash) location.hash = 'home';
   render();
-  connectLive();
+  connectLive(); void loadLatest();
   try { await loadBoards(); } catch (e) { if (e.status !== 401) toast(e.message); }
   render();
 }

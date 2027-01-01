@@ -1,3 +1,4 @@
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { createHash, randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, scripted, text, toolCall, lastRole, sleep, jwt, TOKEN_A, TOKEN_B, TOKEN_LINK } from './helpers.js';
@@ -329,4 +330,20 @@ test('unlink and link again without a restart: a new code, and the devices are t
   assert.equal((await s.call('DELETE', `/v1/boards/${id}`, TOKEN_A)).status, 200); assert.equal((await s.call('GET', `/v1/boards/${id}/state`, TOKEN_A)).status, 404);
   const { code } = await board.getCode(); assert.equal((await s.call('POST', '/v1/boards/claim', TOKEN_B, { code })).status, 200);       // also to another account
   const state = (await s.call('GET', `/v1/boards/${id}/state`, TOKEN_B)).json; assert.equal(state.devices[0].name, 'Beta'); assert.equal(state.battery.percent, 66); board.close();
+});
+
+test('update without a cable: the whole file arrives intact, only for the owner; damage and a bad version are reported', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gamma-fw-')); t.after(() => fs.rmSync(dir, { recursive: true })); fs.mkdirSync(`${dir}/firmware`);
+  const file = randomBytes(700_001), sha256 = createHash('sha256').update(file).digest('hex'); fs.writeFileSync(`${dir}/firmware/gamma.bin`, file);
+  fs.writeFileSync(`${dir}/firmware/manifest.json`, JSON.stringify({ version: 'gamma-9.0.0', notes: ['Better'], parts: [{ file: 'gamma.bin', size: file.length, sha256 }] }));
+  const s = await startServer({ appDir: dir }); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A), at = `/v1/boards/${id}`, old = board.fw, state = async () => (await s.call('GET', `${at}/state`, TOKEN_A)).json, go = () => s.call('POST', `${at}/update`, TOKEN_A, {});
+  const until = async (f) => { for (let i = 0; i < 200; i++) { const v = await f(); if (v) return v; await new Promise((r) => setTimeout(r, 30)); } throw new Error('waited too long for ' + f); };
+  assert.deepEqual((await s.call('GET', '/v1/firmware', TOKEN_A)).json, { version: 'gamma-9.0.0', size: file.length, notes: ['Better'] });
+  assert.equal((await s.call('POST', `${at}/update`, TOKEN_B, {})).status, 404); assert.equal(board.job, undefined);
+  board.broken = 'sum'; assert.equal((await go()).status, 200); await until(async () => board.job === null && !(await state()).update); assert.equal(board.fw, old, 'a damaged file is not used');
+  board.broken = 'boot'; await go(); await until(async () => (await state()).update?.percent === 100); await until(async () => { const x = await state(); return x.online && !x.update; }); assert.equal((await state()).info.fw, old);
+  board.broken = null; await go(); await until(async () => { const x = await state(); return x.online && x.info.fw === 'gamma-9.0.0'; }); assert.equal((await state()).update, null);
+  const again = await go(); assert.ok(again.status >= 400 && /already/.test(again.json.error)); board.close();
+  await until(async () => !(await state()).online); assert.ok((await go()).status >= 400, 'offline'); assert.equal((await state()).update, null);
 });

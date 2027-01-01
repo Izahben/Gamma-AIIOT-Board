@@ -10,6 +10,7 @@
 #include "device_store.h"
 #include "display.h"
 #include "net.h"
+#include "ota.h"
 #include "settings.h"
 #include "talk.h"
 #include "usb_link.h"
@@ -49,6 +50,7 @@ void buildState(JsonDocument& doc) {
   info["uptime"]  = millis() / 1000;
   if (sta) info["rssi"] = WiFi.RSSI();
   info["screen"] = display::ready();
+  info["ota"] = true;                                      // can be updated without a cable
   devices.toJson(doc);
   settings.toJson(doc);
   climate::toJson(doc);
@@ -220,6 +222,10 @@ static uint32_t lastBusy = 0;             // when somebody last talked to the bo
 
 static void screenLoop() {
   static uint32_t last = 0;
+  if (ota::active()) {
+    if (millis() - last > 300) { last = millis(); display::show("Updating", String(ota::percent()) + " %", "Keep me switched on"); }
+    return;
+  }
   if (cloud::paired() || talk::active()) {
     face::Scene s;
     static String foot;
@@ -305,6 +311,7 @@ void loop() {
     cloud::pushState();
   }
   talk::loop();
+  ota::loop();
   screenLoop();
   display::loop();
   delay(2);

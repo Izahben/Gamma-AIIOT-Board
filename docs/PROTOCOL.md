@@ -52,6 +52,7 @@ treats the board as offline. When not linked, send `{"t":"code"}` and show the c
 | `pins` | `{pins:{key:gpio|null,…},hw?:{batteryFitted,batteryRatio}}` | full state |
 | `climate` | `{name,sda,scl}`: BMP280/BME280; `null` pins = the screen's wires. Refuse when no sensor answers | full state |
 | `climate_off` | – | full state |
+| `update` | `{version,size,sha256}` | starts a firmware update: the board then sends `{t:'fw',version,at,n}` and gets binary pieces `[2, offset u32 LE, bytes]`, and reports `{t:'update',percent,error?}` |
 | `sensors` | – | `{battery:{…},climate:…}` measured now, see below |
 
 The board must **validate everything itself** (pin exists on the S3, is not flash/PSRAM/USB/console, is not

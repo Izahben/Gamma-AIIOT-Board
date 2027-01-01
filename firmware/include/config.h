@@ -1,6 +1,8 @@
 #pragma once
 
-#define GAMMA_FW_VERSION "gamma-1.5.0"
+#ifndef GAMMA_FW_VERSION       // the update test builds the same code under another number
+#define GAMMA_FW_VERSION "gamma-1.6.0"
+#endif
 
 // ---- Cloud ----
 // Where the board connects. The app can change it over USB when it flashes the board.

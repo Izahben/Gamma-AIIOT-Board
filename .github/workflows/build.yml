@@ -50,6 +50,8 @@ jobs:
         run: |
           npm ci --prefix cloud > /dev/null
           node cloud/tools/talk-check.mjs "$RUNNER_TEMP/qemu/bin/qemu-system-xtensa" firmware/.pio/build/emulator
+      - name: Update an emulated board without a cable
+        run: node cloud/tools/update-check.mjs "$RUNNER_TEMP/qemu/bin/qemu-system-xtensa" firmware/.pio/build/emulator
 
   android:
     runs-on: ubuntu-latest
