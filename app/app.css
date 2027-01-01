@@ -55,6 +55,13 @@ input[type=range]{padding:0;min-height:32px;accent-color:var(--accent)}
 .chip{font-family:var(--mono);font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid var(--border2);color:var(--muted2)}
 .chip.ok{color:var(--accent);border-color:#0b6b50}
 
+/* battery */
+.battery{display:inline-flex;align-items:center;gap:5px;font-family:var(--mono);font-size:12px;color:var(--muted2);white-space:nowrap}
+.cell{position:relative;width:22px;height:11px;border:1.5px solid currentColor;border-radius:3px;margin-right:2px}
+.cell::before{content:"";position:absolute;inset:1.5px auto 1.5px 1.5px;width:calc((100% - 3px)*var(--fill-n,1));max-width:calc(100% - 3px);background:var(--accent);border-radius:1px}
+.cell::after{content:"";position:absolute;right:-4px;top:2.5px;width:2px;height:4px;background:currentColor;border-radius:0 1px 1px 0}
+.battery.low{color:#fca5a5}.battery.low .cell::before{background:var(--danger)}
+
 /* pull down to refresh */
 .pull{--turn:0;position:fixed;left:50%;top:env(safe-area-inset-top);z-index:95;width:42px;height:42px;margin-left:-21px;border-radius:50%;display:grid;place-items:center;pointer-events:none;
   background:var(--surface3);border:1px solid var(--border2);box-shadow:0 4px 14px #0008;transform:translateY(-60px);opacity:0;transition:transform .2s,opacity .2s}

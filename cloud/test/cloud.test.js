@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, scripted, text, toolCall, lastRole, sleep, jwt, TOKEN_A, TOKEN_B, TOKEN_LINK } from './helpers.js';
 import { SimBoard } from '../tools/sim-board.js';
+import { sanitizeBattery } from '../src/boards.js';
 import { analyzeBattery, percentFromVolts } from '../src/battery.js';
 import { redact } from '../src/redact.js';
 import { normalizeWorkersAi } from '../src/providers.js';
@@ -314,4 +315,18 @@ test('chats: separate conversations, history, deleting, and other people stay ou
   for (const c of [0, -1, 'x', 1.5, null]) assert.equal((await say('x', c)).status, 400);
   assert.equal((await s.call('POST', `${at}/chats/delete`, TOKEN_A, { chat: one })).status, 200); assert.equal((await say('x', one)).status, 404);
   list = (await s.call('GET', `${at}/chats`, TOKEN_A)).json; assert.deepEqual(list.map((c) => c.id), [two]); board.close(); other.board.close();
+});
+
+test('battery level in the board state: trusted readings only', () => {
+  const b = (x) => sanitizeBattery(x);
+  assert.deepEqual(b({ status: 'ok', volts: 3.92, percent: 66 }), { status: 'ok', volts: 3.92, percent: 66 }); assert.deepEqual(b({ status: 'floating', volts: 1.2, percent: 50 }), { status: 'floating', volts: 1.2 });
+  for (const x of [null, undefined, {}, { status: 'ok' }, { status: 'ok', percent: 101 }, { status: '<b>', percent: 5 }]) assert.equal(b(x), null);
+});
+
+test('unlink and link again without a restart: a new code, and the devices are there at once', async (t) => {
+  const s = await startServer(); t.after(() => s.close());
+  const { id, board } = await s.pairedBoard(TOKEN_A, (b) => { b.devices.push({ gpio: 12, name: 'Beta', type: 'led', on: false }); });
+  assert.equal((await s.call('DELETE', `/v1/boards/${id}`, TOKEN_A)).status, 200); assert.equal((await s.call('GET', `/v1/boards/${id}/state`, TOKEN_A)).status, 404);
+  const { code } = await board.getCode(); assert.equal((await s.call('POST', '/v1/boards/claim', TOKEN_B, { code })).status, 200);       // also to another account
+  const state = (await s.call('GET', `/v1/boards/${id}/state`, TOKEN_B)).json; assert.equal(state.devices[0].name, 'Beta'); assert.equal(state.battery.percent, 66); board.close();
 });

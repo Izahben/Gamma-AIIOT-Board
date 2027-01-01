@@ -2,6 +2,7 @@
 #include <WebSocketsClient.h>
 #include <NetworkClientSecure.h>
 #include <WiFi.h>
+#include "battery.h"
 #include "climate.h"
 #include "config.h"
 #include "device_store.h"
@@ -95,24 +96,6 @@ static void send(JsonDocument& doc) {
   ws.sendTXT(out);
 }
 
-static void battery(JsonObject out) {
-  int pin = settings.pin("batt_adc");
-  out["fitted"] = settings.batteryFitted && pin >= 1 && pin <= 10;
-  if (!out["fitted"]) return;
-#ifndef GAMMA_NO_RADIO     // the emulator has no ADC either
-  out["ratio"] = settings.batteryRatio;
-  // What the pin reads when pulled up, then down: an unconnected pin follows, a real divider resists.
-  pinMode(pin, INPUT_PULLUP);   delay(4); int up   = analogReadMilliVolts(pin);
-  pinMode(pin, INPUT_PULLDOWN); delay(4); int down = analogReadMilliVolts(pin);
-  pinMode(pin, INPUT);          delay(8);
-  analogReadMilliVolts(pin);
-  JsonArray s = out["samplesMv"].to<JsonArray>();
-  for (int i = 0; i < 12; i++) { s.add(analogReadMilliVolts(pin)); delay(3); }
-  out["probe"]["upMv"]   = up;
-  out["probe"]["downMv"] = down;
-#endif
-}
-
 static void command(JsonDocument& msg) {
   uint32_t id = msg["id"] | 0;
   String op = msg["op"] | "";
@@ -140,9 +123,9 @@ static void command(JsonDocument& msg) {
     data["gpio"] = gpio; data["angle"] = angle; full = false;
   } else if (op == "pins") {
     err = settings.setPins(a["pins"], a["hw"]);
-    if (!err.length()) { display::begin(); climate::begin(); voice::begin(); }
+    if (!err.length()) { display::begin(); climate::begin(); voice::begin(); battery::begin(); }
   } else if (op == "sensors") {
-    battery(data["battery"].to<JsonObject>());
+    battery::raw(data["battery"].to<JsonObject>());
     climate::readNow();
     climate::toJson(data);
     full = false;

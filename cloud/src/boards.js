@@ -42,7 +42,7 @@ export function sanitizeState(raw) {
     if (typeof raw.hw.batteryFitted === 'boolean') hw.batteryFitted = raw.hw.batteryFitted;
     if (Number.isFinite(raw.hw.batteryRatio) && raw.hw.batteryRatio >= 1 && raw.hw.batteryRatio <= 10) hw.batteryRatio = raw.hw.batteryRatio;
   }
-  return { info, devices, blocked, pins, hw, climate: sanitizeClimate(raw.climate), voice: sanitizeVoice(raw.voice) };
+  return { info, devices, blocked, pins, hw, climate: sanitizeClimate(raw.climate), battery: sanitizeBattery(raw.battery), voice: sanitizeVoice(raw.voice) };
 }
 
 // The board's microphone and wake word: null on firmware without them.
@@ -50,6 +50,15 @@ export function sanitizeVoice(v) {
   if (!v || typeof v !== 'object' || typeof v.on !== 'boolean') return null;
   return { on: v.on, word: typeof v.word === 'string' && v.word ? v.word.slice(0, 20) : 'Gamma', sensitivity: int(v.sensitivity, 1, 3) ? v.sensitivity : 2, volume: int(v.volume, 0, 100) ? v.volume : 60,
     status: typeof v.status === 'string' ? v.status.slice(0, 80) : '', level: int(v.level, 0, 32767) ? v.level : 0, wakes: int(v.wakes, 0, 1e9) ? v.wakes : 0 };
+}
+
+// The battery level: null when no divider is set up, or on firmware older than 1.5. A percentage only when the reading can be trusted.
+const BATTERY = ['ok', 'floating', 'unstable', 'no_battery', 'too_low', 'too_high'];
+export function sanitizeBattery(b) {
+  if (!b || typeof b !== 'object' || !BATTERY.includes(b.status)) return null;
+  const volts = Number.isFinite(b.volts) && b.volts >= 0 && b.volts <= 50 ? b.volts : undefined;
+  if (b.status !== 'ok') return { status: b.status, volts };
+  return int(b.percent, 0, 100) ? { status: 'ok', volts, percent: b.percent } : null;
 }
 
 // The temperature sensor: null when none is set up, ok:false when it does not answer.

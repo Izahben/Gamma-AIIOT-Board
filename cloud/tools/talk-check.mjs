@@ -30,6 +30,7 @@ try {
   await until('a pairing code', () => { ask({ cmd: 'info' }); return info?.host === '10.0.2.2' && info.code; });
   const claim = await s.call('POST', '/v1/boards/claim', TOKEN_A, { code: info.code }); assert.equal(claim.status, 200); const at = `/v1/boards/${claim.json.id}`;
   assert.equal((await s.call('POST', `${at}/devices`, TOKEN_A, { gpio: 12, name: 'Beta', type: 'led' })).status, 200); ok('board linked over its network');
+  let level; for (let i = 0; i < 40 && level?.percent === undefined; i++) { level = (await s.call('GET', `${at}/state`, TOKEN_A)).json.battery; await new Promise((r) => setTimeout(r, 250)); } assert.deepEqual(level, { status: 'ok', volts: 3.92, percent: 66 }); ok('battery level measured by the board reaches the app');
   ask({ cmd: 'tape' });
   await until('the wake word', () => lines.some((l) => l.startsWith('WAKE'))); await until('listening', () => lines.includes('TALK LISTEN')); ok('"Hey Gamma" starts a conversation');
   await until('the first answer', () => lines.filter((l) => l === 'SERVER said').length === 1);

@@ -14,6 +14,7 @@ struct Scene {
   const char* line1 = nullptr;              // captions under the face, 21 letters each
   const char* line2 = nullptr;
   const char* foot  = nullptr;              // small text at the bottom when there are no captions
+  int battery = -1;                         // 0-100 in the top left corner, -1 for none
 };
 void draw(u8g2_t* g, const Scene& s, uint32_t ms);
 }

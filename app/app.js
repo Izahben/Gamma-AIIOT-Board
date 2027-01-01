@@ -167,10 +167,26 @@ async function loadBoards() {
   paintBoardChip();
 }
 
+// The battery of the selected board: a percentage only when the board could really measure one.
+const batteryLevel = () => (app.state?.battery?.status === 'ok' ? app.state.battery.percent : null);
+const batteryMark = (p) => [h('i', { class: 'cell', style: `--fill-n:${p / 100}`, 'aria-hidden': 'true' }), h('span', { 'aria-label': `Battery ${p} percent` }, `${p}%`)];
+const batteryTag = (p) => h('span', { class: 'battery' + (p <= 15 ? ' low' : '') }, ...batteryMark(p));
+const BATTERY_WHY = { floating: 'Nothing seems to be connected to the battery pin.', unstable: 'The reading jumps around. Check for a loose wire.', no_battery: 'The pin reads 0 V. Is the battery connected, and the divider wired to the pin and GND?',
+  too_low: 'The voltage is too low for a lithium cell. Check the divider ratio and wiring.', too_high: 'The voltage is too high for one lithium cell. Check the divider ratio.' };
+function batteryText() {
+  const b = app.state?.battery, volts = b?.volts === undefined ? '' : `${b.volts.toFixed(2)} V`;
+  if (!b) return app.state?.hw?.batteryFitted === false ? 'Battery measuring is switched off.' : 'No reading yet. It needs firmware 1.5 or newer.';
+  return b.status === 'ok' ? `Now: ${b.percent}%, ${volts}` : `${BATTERY_WHY[b.status]} (${volts})`;
+}
+
 function paintBoardChip() {
   const b = selected();
   $('board-name').textContent = b ? b.name : 'No board';
   $('board-dot').classList.toggle('live', Boolean(b && b.online));
+  const level = b?.online ? batteryLevel() : null, chip = $('board-battery');
+  chip.classList.toggle('hidden', level === null);
+  chip.replaceChildren(...(level === null ? [] : batteryMark(level)));
+  chip.className = chip.className.replace(/ low/, '') + (level !== null && level <= 15 ? ' low' : '');
 }
 
 // ---------------------------------------------------------------- live updates (WebSocket)
@@ -286,6 +302,7 @@ function pairForm(onLinked) {
       const b = await call('POST', '/v1/boards/claim', { code: code.value });
       await loadBoards(); selectBoard(b.id); paintBoardChip();
       app.state = await call('GET', boardPath('/state')).catch(() => null);
+      paintBoardChip();
       toast(`${b.name} linked`);
       onLinked?.(b);
     });
@@ -303,7 +320,7 @@ ROUTES.home = (root) => {
   root.append(h('div', { class: 'card hero' },
     h('h1', {}, 'Welcome to Gamma'),
     h('p', { class: 'muted' }, email ? `Signed in as ${email}` : ''),
-    b ? h('p', { class: 'row' }, h('span', { class: 'dot' + (b.online ? ' live' : '') }), h('b', {}, b.name), h('span', { class: 'muted' }, b.online ? 'online' : 'offline'))
+    b ? h('p', { class: 'row' }, h('span', { class: 'dot' + (b.online ? ' live' : '') }), h('b', {}, b.name), h('span', { class: 'muted' }, b.online ? 'online' : 'offline'), batteryLevel() === null ? null : batteryTag(batteryLevel()), batteryLevel() === null || b.online ? null : h('span', { class: 'muted' }, 'last known'))
       : h('p', { class: 'muted' }, 'No board linked yet.')));
   root.append(h('div', { class: 'actions' },
     h('a', { class: 'action' + (b ? '' : ' primary'), href: '#boards' }, h('b', {}, b ? 'My boards' : 'Link your device'), h('span', {}, b ? 'Switch or add a Gamma board' : 'Enter the code shown on the board screen')),
@@ -704,6 +721,7 @@ ROUTES.configure = (root) => {
   });
   const fitted = h('input', { id: 'bat-fitted', type: 'checkbox' }); fitted.checked = st.hw?.batteryFitted !== false;
   const ratio = h('input', { id: 'bat-ratio', type: 'number', step: '0.01', min: '1', max: '10' }); ratio.value = st.hw?.batteryRatio ?? 2;
+  const batNow = h('p', { id: 'bat-now' }, batteryText());
   const pinStatus = h('p', { class: 'status', role: 'status' });
   const pinBtn = h('button', { class: 'btn btn-accent', type: 'submit' }, 'Save pins');
   root.append(h('h2', {}, 'Hardware pins'), h('form', { class: 'card', onsubmit: async (e) => {
@@ -716,12 +734,13 @@ ROUTES.configure = (root) => {
   } },
     h('p', { class: 'hint' }, 'Match these to how your PCB is wired. Leave a pin empty if it is not used. Pins on the flash, PSRAM, USB or serial console are refused.'),
     h('div', { class: 'pins' }, ...pinFields),
-    h('div', { class: 'group-title' }, 'Battery'),
+    h('div', { class: 'group-title' }, 'Battery'), batNow,
+    h('p', { class: 'hint' }, 'One lithium cell (3.0 to 4.2 V): battery + to 100 kΩ, to the battery sense pin, to 100 kΩ, to GND. Never connect the battery straight to the pin.'),
     h('div', { class: 'row field' }, fitted, h('label', { for: 'bat-fitted', style: 'margin:0' }, 'A battery voltage divider is wired to the sense pin')),
     h('div', { class: 'field' }, h('label', { for: 'bat-ratio' }, 'Divider ratio (2 for two equal resistors)'), ratio),
     pinBtn, pinStatus));
 
-  view.update = () => { /* keep what you are typing */ };
+  view.update = () => { batNow.textContent = batteryText(); };     // the rest stays: keep what you are typing
   view.refresh = render;                             // asked for by pulling down
 };
 
@@ -745,7 +764,7 @@ ROUTES.boards = (root) => {
         await run(unlink, s, async () => { await call('DELETE', `/v1/boards/${b.id}`); if (isSel) selectBoard(null); await loadBoards(); paint(); });
       });
       return h('div', { class: 'card stack' },
-        h('div', { class: 'row' }, h('span', { class: 'dot' + (b.online ? ' live' : '') }), h('b', { class: 'grow' }, b.name), isSel ? h('span', { class: 'chip ok' }, 'selected') : null,
+        h('div', { class: 'row' }, h('span', { class: 'dot' + (b.online ? ' live' : '') }), h('b', { class: 'grow' }, b.name), isSel && b.online && batteryLevel() !== null ? batteryTag(batteryLevel()) : null, isSel ? h('span', { class: 'chip ok' }, 'selected') : null,
           h('span', { class: 'chip' }, b.online ? 'online' : 'offline')),
         h('div', { class: 'row' }, h('div', { class: 'grow' }, nameInput), rename),
         h('div', { class: 'row' }, isSel ? null : h('button', { class: 'btn btn-sm btn-accent', type: 'button', onclick: async () => { selectBoard(b.id); try { app.state = await call('GET', boardPath('/state')); } catch { /* shown offline */ } paintBoardChip(); paint(); } }, 'Use this board'), unlink),

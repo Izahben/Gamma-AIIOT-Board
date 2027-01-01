@@ -27,6 +27,7 @@ export class SimBoard {
     this.devices = [];
     this.pins = { mic_sck: 4, mic_ws: 5, mic_sd: 6, amp_bclk: 7, amp_lrc: 8, amp_din: 9, oled_sda: 10, oled_scl: 11, batt_adc: 1, sensor_sda: null, sensor_scl: null };
     this.climate = null;
+    this.level = { status: 'ok', volts: 3.92, percent: 66 };
     this.talkLog = [];
     this.voice = { on: true, word: 'Gamma', sensitivity: 2, volume: 60, status: 'listening', level: 40, wakes: 0 };
     this.plugged = { chip: 'BME280', tempC: 28.4, humidity: 61, pressure: 1008.2 };   // what is wired up; null = nothing
@@ -64,7 +65,7 @@ export class SimBoard {
   fullState() {
     const blocked = {};
     for (let g = 0; g <= 48; g++) { const why = BLOCKED(g); if (why) blocked[g] = why; }
-    return { info: this.info(), devices: this.devices.map((d) => ({ ...d })), blocked, pins: { ...this.pins }, hw: { ...this.hw }, climate: this.readClimate(), voice: this.voice };
+    return { info: this.info(), devices: this.devices.map((d) => ({ ...d })), blocked, pins: { ...this.pins }, hw: { ...this.hw }, climate: this.readClimate(), battery: this.level, voice: this.voice };
   }
 
   connect() {

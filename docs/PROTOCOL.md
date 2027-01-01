@@ -65,6 +65,7 @@ already used) and answer `ok:false` with a plain-English reason, which the app s
   "blocked": {"26":"is used by the flash chip"},
   "pins": {"mic_sck":5,"mic_ws":4,"mic_sd":6,"amp_bclk":15,"amp_lrc":16,"amp_din":7,"oled_sda":41,"oled_scl":42,"batt_adc":1},
   "hw": {"batteryFitted":true,"batteryRatio":2},
+  "battery": {"status":"ok","volts":3.92,"percent":66},      // null without a divider; status as in cloud/src/battery.js
   "climate": {"name":"Room","ok":true,"chip":"BME280","tempC":28.4,"humidity":61,"pressure":1008.2} }
 ```
 

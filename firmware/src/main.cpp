@@ -3,6 +3,7 @@
 #include <ESPAsyncWebServer.h>
 #include <ArduinoJson.h>
 
+#include "battery.h"
 #include "climate.h"
 #include "cloud.h"
 #include "config.h"
@@ -51,6 +52,7 @@ void buildState(JsonDocument& doc) {
   devices.toJson(doc);
   settings.toJson(doc);
   climate::toJson(doc);
+  battery::toJson(doc);
   voice::toJson(doc);
   JsonObject blocked = doc["blocked"].to<JsonObject>();   // pins the app should refuse up front
   for (int g = 0; g <= 48; g++) {
@@ -228,6 +230,7 @@ static void screenLoop() {
       foot = room.length() && (millis() / 6000) % 2 ? room : "Say \"" + voice::name() + "\"";
       s.foot = foot.c_str();
     }
+    s.battery = battery::percent();
     return display::scene(s);
   }
   if (millis() - last < 300) return;
@@ -274,6 +277,7 @@ void setup() {
   devices.reservedPin = [](int g) { return settings.reservedBy(g); };
   display::begin();
   climate::begin();
+  battery::begin();
   display::show("Gamma", "Starting...", "", GAMMA_FW_VERSION);
   inputEvents = xQueueCreate(16, sizeof(InputEvent));
   xTaskCreate(inputTask, "inputs", 4096, nullptr, 2, nullptr);
@@ -293,6 +297,7 @@ void loop() {
   usb::loop();
   inputLoop();
   climate::loop();
+  battery::loop(talk::active());
   if (voice::changed()) cloud::pushState();
   if (voice::heard()) {
     lastBusy = millis();

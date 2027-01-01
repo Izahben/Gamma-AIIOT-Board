@@ -238,7 +238,7 @@ export class GammaHub extends DurableObject {
     if (!this.allow(`aiday:${userId}`, Number(this.env.AI_DAILY_LIMIT || 200), 24 * HOUR)) throw new Fail(429, 'You reached today’s AI limit. It resets within 24 hours.');
   }
 
-  claim(user, { code }) {
+  async claim(user, { code }) {
     if (!this.allow(`claim:${user.id}`, 10, 900_000)) throw new Fail(429, 'Too many attempts. Wait a few minutes and try again.');
     const invalid = () => new Fail(400, 'This pairing code is invalid, expired or already used.');
     const clean = pairing.normalizeCode(code);
@@ -253,6 +253,8 @@ export class GammaHub extends DurableObject {
     if (!id) throw invalid();
     const b = this.q.board.get(id);
     this.hub.sendToBoard(id, { t: 'paired', name: b.name });
+    // A board that was linked before had its saved state wiped: ask for it now, so its devices and battery show at once.
+    if (this.hub.isOnline(id)) await Promise.race([this.svc.command(id, 'state', {}).catch((e) => console.warn(`state after linking: ${e.message}`)), new Promise((r) => setTimeout(r, 3000))]);
     return this.summary(b);
   }
 

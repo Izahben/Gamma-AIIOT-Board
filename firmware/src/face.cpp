@@ -1,5 +1,6 @@
 #include "face.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace face {
@@ -135,7 +136,7 @@ void draw(u8g2_t* g, const Scene& s, uint32_t ms) {
       if (y > 6) letters(g, k < .35f ? u8g2_font_4x6_tr : k < .7f ? u8g2_font_6x10_tr : u8g2_font_9x15B_tr, x, y, "z");
     }
   } else if ((s.mood == CURIOUS || s.mood == CONFUSED) && !s.thinking) letters(g, u8g2_font_10x20_tr, 112, px(18 + sinf(t * 4) * 2), "?");
-  else if (s.mood == SURPRISED) { letters(g, u8g2_font_10x20_tr, 112, 18, "!"); letters(g, u8g2_font_10x20_tr, 6, 18, "!"); }
+  else if (s.mood == SURPRISED) { letters(g, u8g2_font_10x20_tr, 112, 18, "!"); letters(g, u8g2_font_10x20_tr, 6, s.battery < 0 ? 18 : 30, "!"); }
   else if (s.mood == SAD) { float k = fmodf(t * .7f, 1); int y = px(ey + 9 + k * 14); u8g2_DrawDisc(g, px(ex - gap - 8), y, 2, U8G2_DRAW_ALL); u8g2_DrawPixel(g, px(ex - gap - 8), y - 3); }
   else if (s.mood == HAPPY) for (int i = 0; i < 2; i++) { int x = i ? 116 : 11, y = i ? 10 : 22, r = 1 + (ms / 220 + i * 2) % 4; u8g2_DrawHLine(g, x - r, y, 2 * r + 1); u8g2_DrawVLine(g, x, y - r, 2 * r + 1); }
   if (s.thinking) for (int i = 0; i < 3; i++) u8g2_DrawDisc(g, 104 + i * 8, px(8 - (((ms / 220) % 4) == (uint32_t)i ? 2 : 0)), ((ms / 220) % 4) == (uint32_t)i ? 2 : 1, U8G2_DRAW_ALL);
@@ -143,6 +144,19 @@ void draw(u8g2_t* g, const Scene& s, uint32_t ms) {
   if (bars > .2f) for (int i = 0; i < 4; i++) {                          // sound waves on both sides, moving with the voice
     int h = px((2 + (3 + 13 * s.loud) * fabsf(sinf(t * 7 + i * 1.3f))) * bars);
     u8g2_DrawBox(g, 13 - i * 4, px(cy) - h / 2, 2, h); u8g2_DrawBox(g, 113 + i * 4, px(cy) - h / 2, 2, h);
+  }
+
+  // ---- battery, top left. Nearly empty: the picture blinks, the number stays.
+  if (s.battery >= 0) {
+    char n[6]; snprintf(n, sizeof n, "%d%%", s.battery > 100 ? 100 : s.battery);
+    u8g2_SetFont(g, u8g2_font_4x6_tr);
+    int w = u8g2_GetStrWidth(g, n);
+    u8g2_SetDrawColor(g, 0); u8g2_DrawBox(g, 0, 0, 16 + w, 8); u8g2_SetDrawColor(g, 1);
+    if (s.battery > 15 || (ms / 500) % 2) {
+      u8g2_DrawFrame(g, 0, 0, 12, 7); u8g2_DrawBox(g, 12, 2, 1, 3);
+      int fill = (s.battery * 8 + 50) / 100; if (fill > 8) fill = 8; if (fill) u8g2_DrawBox(g, 2, 2, fill, 3);
+    }
+    u8g2_DrawStr(g, 15, 6, n);
   }
 
   // ---- words
