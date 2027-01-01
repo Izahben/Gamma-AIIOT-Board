@@ -1,10 +1,13 @@
 // Stands in for Qwen real-time when that is not available (no key, no credit, an outage): speech to text, the chat's own
 // models, and text to speech, all on Workers AI. It speaks the same messages as Qwen, so talk.js does not notice the difference.
 // Slower than Qwen, because each step waits for the one before.
+import { createEars } from './ears.js';
 import { transcribe } from './speech.js';
 
 const RATE = 16_000;
 const VOICE = '@cf/deepgram/aura-1';
+const plain = (t) => String(t ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const UNFINISHED = /\b(and|or|but|the|a|an|to|of|for|my|with|if|because|um|uh)[\s.,]*$/i;      // give them a little longer to go on
 const PATIENCE = 6000;      // a person is waiting: when a model is slower than this, the next one is asked
 // The whole sentence is a goodbye ("Good night. Go to sleep."), not "turn off the lamp and go to sleep".
 const GOODBYE = /^(?:[\s.,!]*(?:ok(?:ay)?|thanks|thank you|gamma|now|good ?night|good ?bye|bye|go to sleep))+[\s.,!]*$/i, LEAVING = /night|bye|sleep/i, SLEEP = /night|sleep/i;
@@ -24,31 +27,45 @@ export function createBackupVoice({ ai, providers, names = [], log = () => {} })
   const listeners = { message: [], close: [] };
   const emit = (type, more = {}) => { if (!closed) for (const f of listeners.message) f({ data: JSON.stringify({ type, ...more }) }); };
   let closed = false, tools = [], turn = 0, busy = false; const messages = [];
-  // Hears where a sentence starts and ends by loudness, compared with how noisy the room is.
-  let floor = 200, sound = [], before = [], loud = 0, quiet = 0, talking = false, length = 0;
+  // The words are worked out while the person is still speaking, so they are ready when the sentence ends. A draft starts at
+  // every short pause, and now and then without one: when a draft has no new words, the person is done, whatever the noise.
+  const ears = createEars(); let round = 0, pause = null, last = null, drafting = false, draftAt = 0;
+
+  function draft() {
+    const mine = round, length = ears.length, began = Date.now(); drafting = true; draftAt = length;
+    const d = { length, text: null, ready: null };
+    d.ready = transcribe(ai, wav(ears.sound), names).then((t) => { d.text = t; log(`backup voice: heard ${Math.round(length)} ms of sound in ${Date.now() - began} ms`); return t; });
+    d.ready.then(() => { if (mine === round) { drafting = false; compare(d); } }, () => { if (mine === round) { drafting = false; if (pause === d) pause = null; } });
+    return d;
+  }
+  function compare(d) {
+    if (busy || closed || !ears.talking) return;
+    const words = plain(d.text), before = last; if (!before || d.length - before.length >= 1000) last = d;
+    if (pause === d && ears.quiet >= patience(d)) return finish(d);
+    if (!before || d.length - before.length < 1000 || plain(before.text) !== words) return;
+    if (words) return finish(d);
+    if (d.length >= 4000) nobody();
+  }
+  function stopHearing() { round++; pause = last = null; drafting = false; draftAt = 0; ears.reset(); }
+  const patience = (d) => (UNFINISHED.test(d.text ?? '') ? 1500 : 650);
+  function nobody() { stopHearing(); emit('input_audio_buffer.speech_cancelled'); }        // it was only noise
+  function finish(d) { if (d.text !== null && !plain(d.text)) return nobody(); const text = d.text === null ? d.ready : Promise.resolve(d.text); stopHearing(); emit('input_audio_buffer.speech_stopped'); void answer(text); }
 
   function hear(pcm) {
     if (busy) return;
-    let e = 0; for (const x of pcm) e += x * x;
-    const level = Math.sqrt(e / pcm.length), ms = pcm.length / RATE * 1000;
-    if (!talking) floor = Math.max(40, Math.min(1500, level < floor ? floor * 0.7 + level * 0.3 : floor * 0.98 + level * 0.02));
-    const voice = level > Math.max(180, floor * 2.6);
-    if (!talking) {
-      before.push(pcm); if (before.length > 8) before.shift();                 // half a second from before the first loud moment
-      loud = voice ? loud + ms : 0;
-      if (loud >= 120) { talking = true; sound = before; before = []; quiet = 0; length = loud; emit('input_audio_buffer.speech_started'); }
-      return;
-    }
-    sound.push(pcm); length += ms; quiet = voice ? 0 : quiet + ms;
-    if (quiet < 800 && length < 25_000) return;
-    talking = false; loud = 0; const said = sound; sound = [];
-    emit('input_audio_buffer.speech_stopped'); void answer(said);
+    if (ears.push(pcm)) emit('input_audio_buffer.speech_started');
+    if (!ears.talking) return;
+    if (ears.quiet < 64) pause = null;                       // went on speaking: that draft is not the whole sentence
+    if (ears.quiet >= 250 && !pause) pause = draft();
+    else if (!drafting && !pause && ears.length >= 2500 && ears.length - draftAt >= 1200) draft();
+    if (pause && ears.quiet >= (pause.text === null ? 2000 : patience(pause))) return finish(pause);      // without the words yet: compare() goes on when they come
+    if (ears.length >= 20_000) finish(draft());
   }
 
-  async function answer(said) {
+  async function answer(words) {
     const mine = ++turn; busy = true;
     try {
-      const began = Date.now(), text = await transcribe(ai, wav(said), names); log(`backup voice: heard in ${Date.now() - began} ms`);
+      const text = await words;
       if (mine !== turn || closed) return;
       if (!/[\p{L}\p{N}]/u.test(text)) return await speak('I did not catch that. Please say it again.', mine);
       emit('conversation.item.input_audio_transcription.completed', { transcript: text });

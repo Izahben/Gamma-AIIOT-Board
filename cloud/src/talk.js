@@ -102,6 +102,9 @@ export function createTalk({ key, url, open = null, board, toBoard, svc, hub, pr
       case 'input_audio_buffer.speech_started':
         heard = true; clearTimeout(timer); toBoard({ t: 'talk', s: 'hear' });
         break;
+      case 'input_audio_buffer.speech_cancelled':             // it was only noise
+        heard = false; wait(4000, nothingHeard);
+        break;
       case 'input_audio_buffer.speech_stopped':
         stopped = Date.now(); toBoard({ t: 'talk', s: 'think' });
         wait(ANSWER_WAIT, () => end('error', 'The answer took too long. Try again.'));
@@ -204,20 +207,22 @@ export async function talkCheck(ai, key, providers, backup = null, open = null) 
   const used = [], log = [], t = { audio: 0, captions: '', moods: [] };
   const devices = [{ name: 'Arm', type: 'servo', angle: 90, gpio: 13 }];
   const svc = { getState: () => ({ devices, climate: null, voice: { word: 'Gamma' } }), pickChat: () => null, addExchange: (b, c, s, q, a) => { log.push({ heard: q, said: a }); return { chat: 1 }; }, trace() {} };
-  const results = [];
+  const results = []; let heardEnd = 0, sentMs = 0, noticed = null;
   let next, ended = null; const reached = () => new Promise((r) => { next = r; });
   const talk = createTalk({ key, open, backup, board: { id: 'check' }, svc, hub: { isOnline: () => true }, providers, log: (x) => log.push({ note: x }), onEnd: (e) => { ended ??= e.why; next?.(e.why); },
     runTools: async (name, args, ctx) => {
       const refused = name === 'add_device' && (!args.name || !chosenByUser(args.name, ctx.said)); used.push({ name, args, refused });
       return refused ? { error: 'The user has not chosen a name yet. Nothing was created. Ask what the device should be called.' } : { ok: true };
     },
-    toBoard: (o) => { if (o instanceof Uint8Array) t.audio += o.length; else if (o.t === 'cap' && o.who === 'gamma') t.captions += o.text; else if (o.t === 'face') t.moods.push(o.f); else if (o.t === 'talk' && o.s === 'said') next?.('said'); } });
+    toBoard: (o) => { if (o instanceof Uint8Array) t.audio += o.length; else if (o.t === 'cap' && o.who === 'gamma') t.captions += o.text; else if (o.t === 'face') t.moods.push(o.f); else if (o.t === 'talk' && o.s === 'think') noticed ??= sentMs; else if (o.t === 'talk' && o.s === 'said') next?.('said'); } });
   try {
     for (const text of ['Set the arm to forty five degrees.', 'Create an L E D on G P I O twelve.', 'Good night, go to sleep.']) {
-      const pcm = await speak(text), enc = createEncoder(), done = reached(), full = new Int16Array(pcm.length + 32_000); full.set(pcm, 4000);
-      for (const f of enc.push(full)) { talk.audio(f); await new Promise((r) => setTimeout(r, 30)); }     // about twice as fast as a person
+      const pcm = await speak(text), enc = createEncoder(), done = reached(), full = new Int16Array(pcm.length + 100_000);
+      let fan = 0; for (let i = 0; i < full.length; i++) { fan = fan * 0.9 + (Math.random() - 0.5) * 2200; full[i] = Math.max(-32768, Math.min(32767, fan + (pcm[i - 12_000] ?? 0))); }     // in a room with a loud fan
+      heardEnd = (12_000 + pcm.length) / 16; sentMs = 0; noticed = null;
+      for (const f of enc.push(full)) { if (noticed !== null || talk.over) break; talk.audio(f); sentMs += 64; await new Promise((r) => setTimeout(r, 60)); }
       const why = await Promise.race([done, new Promise((r) => setTimeout(() => r('timeout'), 25_000))]);
-      results.push({ text, why, answer_ms: talk.times.answer });
+      results.push({ text, why, noticed_after_ms: noticed === null ? null : Math.round(noticed - heardEnd), answer_ms: talk.times.answer });
       if (why !== 'said') break;
       talk.played(); if (talk.over) break;
     }

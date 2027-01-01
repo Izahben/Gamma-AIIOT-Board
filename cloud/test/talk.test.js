@@ -108,3 +108,17 @@ test('OpenRouter voice: its message names are translated and the spoken words ar
   from({ type: 'response.created' }); from({ type: 'response.output_audio_transcript.delta', delta: 'Beta is on.' }); from({ type: 'response.output_audio.delta', delta: Buffer.from(tone(300, 8000, 24000).buffer).toString('base64') }); from({ type: 'response.done', response: {} });
   await sleep(20); assert.deepEqual(saved, [['Turn on Beta.', 'Beta is on.']]); assert.ok(board.some((x) => x instanceof Uint8Array)); talk.stop();
 });
+
+test('backup voice: notices the end of a sentence in a noisy room, and noise alone is not a question', async () => {
+  const { createBackupVoice } = await import('../src/backup-voice.js');
+  let seed = 1; const hiss = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 1073741824 - 1; };
+  const go = async (speech, words) => {                          // syllables of 160 ms with short dips, in hiss as loud as a big fan
+    const pcm = Int16Array.from({ length: 16000 * 12 }, (_, i) => hiss() * 1400 + (i > 16000 && i < 16000 * (1 + speech) && i % 3840 < 2560 ? Math.sin(i * 0.2) * 5000 : 0)), seen = [];
+    let at = 0; const v = createBackupVoice({ ai: { run: async (m) => (m.includes('whisper') ? { text: words && at / 16000 < 1 + speech ? `${words} ${at}` : words } : new Promise(() => {})) }, providers: [{ name: 'p', run: () => new Promise(() => {}) }] });
+    v.addEventListener('message', (e) => { const m = JSON.parse(e.data); if (/speech_|completed/.test(m.type)) seen.push([m.type.split('.').pop(), at / 16000 - 1 - speech]); });
+    for (; at < pcm.length; at += 1024) { v.send(JSON.stringify({ type: 'input_audio_buffer.append', audio: Buffer.from(pcm.buffer, at * 2, Math.min(2048, pcm.byteLength - at * 2)).toString('base64') })); await sleep(0); }
+    v.close(); return seen;
+  };
+  const seen = await go(2, 'Turn on the light.'); assert.deepEqual(seen.slice(0, 3).map((x) => x[0]), ['speech_started', 'speech_stopped', 'completed']); assert.ok(seen[1][1] > 0 && seen[1][1] < 1.1, `noticed after ${seen[1][1]} s`);
+  assert.ok(!(await go(0, '')).some((x) => x[0] === 'speech_stopped'), 'noise alone');
+});
